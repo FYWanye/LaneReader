@@ -16,3 +16,7 @@ obj/
 bin/
 Thumbs.db
 desktop.ini
+
+# 发布产物
+*.zip
+release-staging/
