@@ -3,6 +3,7 @@ setlocal
 set "SRC=%~dp0src"
 set "OUT=%~dp0out"
 set "DEV=%~dp0tests"
+set "TOOLS=%~dp0tools"
 set "CSC=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%OUT%" mkdir "%OUT%"
 
@@ -12,7 +13,7 @@ echo [1/5] compile self-test console...
   "%SRC%\Note.cs" ^
   "%SRC%\FingeringPlanner.cs" "%SRC%\TimeResetPlanner.cs" ^
   "%SRC%\HandPlanner.cs" "%SRC%\DoublePressMerge.cs" ^
-  "%SRC%\PlannerBridge.cs" "%SRC%\Selftest.cs" ^
+  "%SRC%\PlannerBridge.cs" "%DEV%\Selftest.cs" ^
   "%SRC%\MmfReader.cs" "%SRC%\MiniJson.cs" "%SRC%\AdofaiChart.cs" "%SRC%\SongClock.cs" ^
   "%SRC%\ChartPathScanner.cs" "%SRC%\LiveChart.cs"
 if errorlevel 1 exit /b 1
@@ -56,25 +57,25 @@ if errorlevel 1 exit /b 1
 echo [3/5] compile diagnostic consoles...
 "%CSC%" /nologo /target:exe /out:"%OUT%\\LaneReader.Probe.exe" ^
   /r:System.dll /r:System.Core.dll ^
-  "%SRC%\\Note.cs" "%SRC%\\MmfReader.cs" "%SRC%\\SongClock.cs" "%SRC%\\Probe.cs"
+  "%SRC%\\Note.cs" "%SRC%\\MmfReader.cs" "%SRC%\\SongClock.cs" "%TOOLS%\\Probe.cs"
 if errorlevel 1 exit /b 1
 "%CSC%" /nologo /target:exe /out:"%OUT%\\LaneReader.PathProbe.exe" ^
   /r:System.dll /r:System.Core.dll ^
-  "%SRC%\\MmfReader.cs" "%SRC%\\PathProbe.cs"
+  "%SRC%\\MmfReader.cs" "%TOOLS%\\PathProbe.cs"
 if errorlevel 1 exit /b 1
 "%CSC%" /nologo /target:exe /out:"%OUT%\\LaneReader.ChartProbe.exe" ^
   /r:System.dll /r:System.Core.dll ^
   "%SRC%\\Note.cs" "%SRC%\\MmfReader.cs" "%SRC%\\MiniJson.cs" "%SRC%\\AdofaiChart.cs" ^
   "%SRC%\\ChartPathScanner.cs" ^
-  "%SRC%\\FingeringPlanner.cs" "%SRC%\\TimeResetPlanner.cs" "%SRC%\\HandPlanner.cs" "%SRC%\\DoublePressMerge.cs" "%SRC%\\PlannerBridge.cs" "%SRC%\\ChartProbe.cs"
+  "%SRC%\\FingeringPlanner.cs" "%SRC%\\TimeResetPlanner.cs" "%SRC%\\HandPlanner.cs" "%SRC%\\DoublePressMerge.cs" "%SRC%\\PlannerBridge.cs" "%TOOLS%\\ChartProbe.cs"
 if errorlevel 1 exit /b 1
 "%CSC%" /nologo /target:exe /out:"%OUT%\\MmfProbe.exe" ^
   /r:System.dll /r:System.Core.dll ^
-  "%SRC%\\Note.cs" "%SRC%\\MmfReader.cs" "%SRC%\\MmfProbe.cs"
+  "%SRC%\\Note.cs" "%SRC%\\MmfReader.cs" "%TOOLS%\\MmfProbe.cs"
 if errorlevel 1 exit /b 1
 "%CSC%" /nologo /target:exe /out:"%OUT%\\LaneReader.ScanPath.exe" ^
   /r:System.dll /r:System.Core.dll ^
-  "%SRC%\\MmfReader.cs" "%SRC%\\ChartPathScanner.cs" "%SRC%\\ScanPath.cs"
+  "%SRC%\\MmfReader.cs" "%SRC%\\ChartPathScanner.cs" "%TOOLS%\\ScanPath.cs"
 if errorlevel 1 exit /b 1
 
 echo [4/5] compile UI regression tests...
