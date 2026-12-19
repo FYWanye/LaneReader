@@ -20,3 +20,6 @@ desktop.ini
 # 发布产物
 *.zip
 release-staging/
+
+# 第三方依赖（FrostBeat 内存桥，非本仓库源码）
+frostbeat/
