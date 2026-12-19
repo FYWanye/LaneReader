@@ -1,0 +1,18 @@
+# 构建产物
+out/
+
+# 编译二进制
+*.exe
+*.dll
+*.pdb
+
+# 运行时产物
+*.log
+overlay.ini
+
+# IDE / 系统
+.vs/
+obj/
+bin/
+Thumbs.db
+desktop.ini
