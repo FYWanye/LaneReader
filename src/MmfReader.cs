@@ -224,13 +224,9 @@ namespace LaneReader
         }
     }
 
-    /// <summary>Finds the game process by name; verifies readability with OpenProcess+VM_READ.</summary>
+    /// <summary>Finds the game process by name; only the PID is needed (the MMF name).</summary>
     public static class GameFinder
     {
-        [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(int access, bool inherit, int pid);
-        [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr h);
-        [DllImport("kernel32.dll", SetLastError = true)] private static extern bool ReadProcessMemory(IntPtr h, IntPtr addr, byte[] buf, int size, out int read);
-
         private static readonly string[] Names = { "A Dance of Fire and Ice", "ADOFAI" };
 
         /// <summary>
@@ -241,46 +237,20 @@ namespace LaneReader
 
         public static int Find()
         {
-            if (ForcedPid > 0)
-            {
-                // Verify with OpenProcess rather than Process.GetProcessById: process
-                // enumeration can be filtered in some environments, a raw handle cannot.
-                IntPtr h = OpenProcess(0x0010 | 0x0400, false, ForcedPid);
-                if (h != IntPtr.Zero)
-                {
-                    CloseHandle(h);
-                    return ForcedPid;
-                }
-                ForcedPid = 0;
-            }
-            // 0x0010 = PROCESS_VM_READ, 0x0400 = PROCESS_QUERY_INFORMATION
+            if (ForcedPid > 0) return ForcedPid;
+            // Only the PID is needed: the shared-memory mapping is "Local\FrostBeat.ReadOnly.<pid>".
+            // Do NOT gate on OpenProcess — AV/HIPS (e.g. 360 HipsDaemon) or an elevated game
+            // makes OpenProcess fail even though the game and its MMF stay fully reachable.
+            // (This also sidesteps Process.MainModule throwing across the x86/x64 boundary.)
             foreach (var name in Names)
             {
                 Process[] procs = Process.GetProcessesByName(name);
                 try
                 {
-                    foreach (var p in procs)
-                    {
-                        try
-                        {
-                            IntPtr h = OpenProcess(0x0010 | 0x0400, false, p.Id);
-                            if (h == IntPtr.Zero) continue;
-                            try
-                            {
-                                byte[] buf = new byte[2];
-                                int read;
-                                bool ok = ReadProcessMemory(h, p.MainModule.BaseAddress, buf, 2, out read);
-                                if (ok && read == 2 && buf[0] == (byte)'M' && buf[1] == (byte)'Z') return p.Id;
-                            }
-                            finally { CloseHandle(h); }
-                        }
-                        catch { }
-                        finally { p.Dispose(); }
-                    }
+                    foreach (var p in procs) return p.Id;
                 }
                 finally
                 {
-                    // Also release Process objects not visited after an early successful return.
                     foreach (var p in procs) p.Dispose();
                 }
             }
