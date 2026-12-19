@@ -23,3 +23,6 @@ release-staging/
 
 # 第三方依赖（FrostBeat 内存桥，非本仓库源码）
 frostbeat/
+
+# 可运行部署目录（exe + 配置 + 文档副本，从 out/ 和仓库复制而来）
+dist/
