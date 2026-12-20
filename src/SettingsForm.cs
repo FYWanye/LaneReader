@@ -18,7 +18,7 @@ namespace LaneReader
 
         private readonly OverlaySettings cfg;
         private readonly OverlaySettings target;
-        private readonly Panel card = new Panel();
+        private readonly Panel card = new ThemedScrollPanel();
         private readonly Button[] nav = new Button[4];
         private readonly Label pageTitle = new Label { Tag = "pageTitle" };
         private int currentSection = -1;
@@ -27,6 +27,7 @@ namespace LaneReader
         private Font baseFont;
         private Font headFont;
         private Font titleFont;
+        private Font brandFont;
         private Label skinInfo;
         private SkinSwatch skinSwatch;
         private int skinGeneration;
@@ -68,9 +69,10 @@ namespace LaneReader
             DoubleBuffered = true;
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
 
-            baseFont = UiTheme.MakeFont(9f, FontStyle.Regular);
-            headFont = UiTheme.MakeFont(9.5f, FontStyle.Bold);
-            titleFont = UiTheme.MakeFont(17f, FontStyle.Regular);
+            baseFont = UiTheme.MakeFont(9.75f, FontStyle.Regular);
+            headFont = UiTheme.MakeFont(10.5f, FontStyle.Bold);
+            titleFont = UiTheme.MakeFont(16f, FontStyle.Regular);
+            brandFont = UiTheme.MakeFont(13f, FontStyle.Bold);
             Font = baseFont;
 
             var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
@@ -92,43 +94,21 @@ namespace LaneReader
             pageTitle.AutoSize = true;
             pageTitle.ForeColor = UiTheme.Text;
             pageTitle.Font = titleFont;
-            pageTitle.Location = new Point(CardMargin, 23);
+            pageTitle.Location = new Point(CardMargin, 24);
             pageTitle.BackColor = Bg;
             top.Controls.Add(pageTitle);
             Controls.Add(top);
 
-            var navPanel = new Panel { Dock = DockStyle.Left, Width = NavW, BackColor = UiTheme.Sidebar, Padding = new Padding(12, 22, 12, 0) };
-            var appName = new Label
-            {
-                Text = "LaneReader", AutoSize = true, ForeColor = UiTheme.Text,
-                Font = headFont, Location = new Point(24, 20), BackColor = UiTheme.Sidebar
-            };
-            var appKind = new Label
-            {
-                Text = "读谱辅助", AutoSize = true, ForeColor = UiTheme.Muted,
-                Font = baseFont, Location = new Point(24, 45), BackColor = UiTheme.Sidebar
-            };
-            navPanel.Controls.Add(appName);
-            navPanel.Controls.Add(appKind);
-            string[] navNames = { "外观", "皮肤", "排键", "数据源与关于" };
-            for (int i = nav.Length - 1; i >= 0; i--)
-            {
-                nav[i] = MakeNav(navNames[i], i);
-                nav[i].Margin = new Padding(0, 0, 0, 6);
-                navPanel.Controls.Add(nav[i]);
-            }
-            Controls.Add(navPanel);
-
-            var bottom = new Panel { Dock = DockStyle.Bottom, Height = 68, BackColor = Bg };
+            var bottom = new Panel { Dock = DockStyle.Bottom, Height = 72, BackColor = Bg };
             var apply = new ModernButton
             {
-                Text = "应用", Primary = true, Size = new Size(108, 34),
-                Anchor = AnchorStyles.Top | AnchorStyles.Right, Location = new Point(0, 16)
+                Text = "应用", Primary = true, Size = new Size(108, 36),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right, Location = new Point(0, 18)
             };
             var cancel = new ModernButton
             {
-                Text = "取消", Ghost = true, Size = new Size(88, 34),
-                Anchor = AnchorStyles.Top | AnchorStyles.Right, Location = new Point(0, 16)
+                Text = "取消", Ghost = true, Size = new Size(88, 36),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right, Location = new Point(0, 18)
             };
             AcceptButton = apply;
             CancelButton = cancel;
@@ -149,12 +129,42 @@ namespace LaneReader
             bottom.Controls.Add(apply);
             bottom.Resize += delegate
             {
-                cancel.Location = new Point(bottom.Width - 88 - CardMargin, 16);
-                apply.Location = new Point(bottom.Width - 88 - 108 - CardMargin - 10, 16);
+                cancel.Location = new Point(bottom.Width - 88 - CardMargin, 18);
+                apply.Location = new Point(bottom.Width - 88 - 108 - CardMargin - 10, 18);
             };
-            cancel.Location = new Point(bottom.Width - 88 - CardMargin, 16);
-            apply.Location = new Point(bottom.Width - 88 - 108 - CardMargin - 10, 16);
+            cancel.Location = new Point(bottom.Width - 88 - CardMargin, 18);
+            apply.Location = new Point(bottom.Width - 88 - 108 - CardMargin - 10, 18);
             Controls.Add(bottom);
+
+            var navPanel = new Panel
+            {
+                Dock = DockStyle.Left, Width = NavW, BackColor = UiTheme.Sidebar,
+                Padding = new Padding(16, 0, 16, 0)
+            };
+            string[] navNames = { "外观", "皮肤", "排键", "数据源与关于" };
+            for (int i = nav.Length - 1; i >= 0; i--)
+            {
+                nav[i] = MakeNav(navNames[i], i);
+                nav[i].Margin = new Padding(0, 0, 0, 6);
+                navPanel.Controls.Add(nav[i]);
+            }
+            // Brand header added last so it docks to the very top, clear of the nav buttons
+            // (fixes the old absolute-positioned "LaneReader / 读谱辅助" overlap).
+            var header = new Panel { Dock = DockStyle.Top, Height = 78, BackColor = UiTheme.Sidebar };
+            var appName = new Label
+            {
+                Text = "LaneReader", AutoSize = true, ForeColor = UiTheme.Text,
+                Font = brandFont, Location = new Point(2, 18), BackColor = UiTheme.Sidebar
+            };
+            var appKind = new Label
+            {
+                Text = "读谱辅助", AutoSize = true, ForeColor = UiTheme.Muted,
+                Font = baseFont, Location = new Point(2, 46), BackColor = UiTheme.Sidebar
+            };
+            header.Controls.Add(appName);
+            header.Controls.Add(appKind);
+            navPanel.Controls.Add(header);
+            Controls.Add(navPanel);
 
             ShowSection(0);
         }
@@ -223,7 +233,7 @@ namespace LaneReader
             return new CardPanel
             {
                 Location = new Point(CardMargin, y), Size = new Size(AvailableCardWidth(), h),
-                BackColor = CardBg, Anchor = AnchorStyles.Top | AnchorStyles.Left
+                Anchor = AnchorStyles.Top | AnchorStyles.Left
             };
         }
 
@@ -232,7 +242,7 @@ namespace LaneReader
             var l = new Label
             {
                 Text = text, AutoSize = true, Location = new Point(18, 15),
-                ForeColor = UiTheme.Text, Font = headFont, BackColor = Color.Transparent
+                ForeColor = UiTheme.Text, Font = headFont, BackColor = UiTheme.Card
             };
             p.Controls.Add(l);
             return l;
@@ -292,7 +302,7 @@ namespace LaneReader
         {
             return new ModernButton
             {
-                Text = text, Ghost = true, Size = new Size(width, 32), CornerRadius = 4f
+                Text = text, Ghost = true, Size = new Size(width, 32), CornerRadius = 6f
             };
         }
 
@@ -326,7 +336,7 @@ namespace LaneReader
             return new Label
             {
                 Text = text, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
-                ForeColor = UiTheme.Muted, BackColor = CardBg, Margin = Padding.Empty
+                ForeColor = UiTheme.Muted, BackColor = UiTheme.Card, Margin = Padding.Empty
             };
         }
 
@@ -782,6 +792,7 @@ namespace LaneReader
             if (!disposing) return;
             if (headFont != null) { headFont.Dispose(); headFont = null; }
             if (titleFont != null) { titleFont.Dispose(); titleFont = null; }
+            if (brandFont != null) { brandFont.Dispose(); brandFont = null; }
             if (baseFont != null) { baseFont.Dispose(); baseFont = null; }
         }
     }

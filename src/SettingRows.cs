@@ -6,7 +6,7 @@ using System.Windows.Forms;
 
 namespace LaneReader
 {
-    /// <summary>A consistent two-column setting: title and concise help left, editor right.</summary>
+    /// <summary>A consistent two-column setting: title and concise help left, editor right-aligned.</summary>
     public sealed class SettingRow : Panel
     {
         private readonly Label titleLabel;
@@ -27,16 +27,16 @@ namespace LaneReader
             titleLabel = new Label
             {
                 Text = title, AutoSize = false, AutoEllipsis = true,
-                Font = UiTheme.MakeFont(9.25f, FontStyle.Regular),
+                Font = UiTheme.MakeFont(9.75f, FontStyle.Regular),
                 ForeColor = UiTheme.Text, BackColor = UiTheme.Card,
-                Location = new Point(left, 9), TextAlign = ContentAlignment.MiddleLeft
+                Location = new Point(left, 8), TextAlign = ContentAlignment.MiddleLeft
             };
             descriptionLabel = new Label
             {
                 Text = description, AutoSize = false, AutoEllipsis = true,
-                Font = UiTheme.MakeFont(8f, FontStyle.Regular),
+                Font = UiTheme.MakeFont(8.5f, FontStyle.Regular),
                 ForeColor = UiTheme.Muted, BackColor = UiTheme.Card,
-                Location = new Point(left, 32), TextAlign = ContentAlignment.MiddleLeft,
+                Location = new Point(left, 31), TextAlign = ContentAlignment.MiddleLeft,
                 Visible = !string.IsNullOrEmpty(description)
             };
             editorHost = new Panel { BackColor = UiTheme.Card, Margin = Padding.Empty };
@@ -85,9 +85,9 @@ namespace LaneReader
                 editor.Location = new Point(Math.Max(0, editorHost.Width - editor.Width), (Height - h) / 2);
             }
             int textWidth = Math.Max(60, editorX - left - 18);
-            titleLabel.SetBounds(left, string.IsNullOrEmpty(descriptionLabel.Text) ? 0 : 8,
+            titleLabel.SetBounds(left, string.IsNullOrEmpty(descriptionLabel.Text) ? 0 : 7,
                 textWidth, string.IsNullOrEmpty(descriptionLabel.Text) ? Height : 24);
-            descriptionLabel.SetBounds(left, 31, textWidth, 17);
+            descriptionLabel.SetBounds(left, 30, textWidth, 18);
         }
 
         protected override void OnResize(EventArgs eventargs)
@@ -119,6 +119,7 @@ namespace LaneReader
             {
                 Text = description, AutoSize = false, AutoEllipsis = true,
                 ForeColor = UiTheme.TextSecondary, BackColor = UiTheme.Card,
+                Font = UiTheme.MakeFont(9.5f, FontStyle.Regular),
                 TextAlign = ContentAlignment.MiddleLeft, Location = new Point(badge.Width + 18, 0)
             };
             Controls.Add(badge);
@@ -139,7 +140,7 @@ namespace LaneReader
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            Font = new Font("Consolas", 8.5f, FontStyle.Regular);
+            Font = new Font("Consolas", 9f, FontStyle.Regular);
             BackColor = UiTheme.Card;
             ForeColor = UiTheme.TextSecondary;
         }
@@ -194,7 +195,7 @@ namespace LaneReader
         }
     }
 
-    /// <summary>Dark flat numeric editor, including its spin buttons.</summary>
+    /// <summary>Dark rounded numeric editor (7px), including its spin buttons.</summary>
     public sealed class DarkNumericUpDown : NumericUpDown
     {
         private readonly TextBox textBox;
@@ -204,10 +205,10 @@ namespace LaneReader
         public DarkNumericUpDown()
         {
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
-            BorderStyle = BorderStyle.FixedSingle;
+            BorderStyle = BorderStyle.None;
             BackColor = UiTheme.Field;
             ForeColor = UiTheme.Text;
-            Font = UiTheme.MakeFont(9f, FontStyle.Regular);
+            Font = UiTheme.MakeFont(9.75f, FontStyle.Regular);
             TextAlign = HorizontalAlignment.Center;
             Height = 28;
             textBox = FindNativeTextBox(this);
@@ -261,8 +262,10 @@ namespace LaneReader
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            using (Pen border = new Pen(ContainsFocus ? UiTheme.Accent : UiTheme.FieldBorder, 1f))
-                e.Graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            bool focus = ContainsFocus;
+            UiTheme.DrawRound(e.Graphics, r, 7f, focus ? UiTheme.Accent : UiTheme.FieldBorder, focus ? 1.5f : 1f);
         }
 
         private sealed class SpinButton : Button
@@ -373,6 +376,7 @@ namespace LaneReader
         }
     }
 
+    /// <summary>Thin-track slider with a round thumb.</summary>
     public sealed class ModernSlider : Control
     {
         private int minimum;
@@ -470,18 +474,18 @@ namespace LaneReader
             float trackWidth = Math.Max(1f, Width - pad * 2);
             float fraction = maximum == minimum ? 0f : (value - minimum) / (float)(maximum - minimum);
             float thumbX = pad + trackWidth * fraction;
-            using (Pen track = new Pen(Enabled ? UiTheme.FieldBorder : UiTheme.CardBorder, 3f))
+            using (Pen track = new Pen(Enabled ? UiTheme.FieldBorder : UiTheme.CardBorder, 2f))
             {
                 track.StartCap = LineCap.Round; track.EndCap = LineCap.Round;
                 g.DrawLine(track, pad, y, Width - pad, y);
             }
-            using (Pen active = new Pen(Enabled ? UiTheme.Accent : UiTheme.Dim, 3f))
+            using (Pen active = new Pen(Enabled ? UiTheme.Accent : UiTheme.Dim, 2f))
             {
                 active.StartCap = LineCap.Round; active.EndCap = LineCap.Round;
                 g.DrawLine(active, pad, y, thumbX, y);
             }
             using (SolidBrush thumb = new SolidBrush(Enabled ? UiTheme.Text : UiTheme.Dim))
-                g.FillEllipse(thumb, thumbX - 5f, y - 5f, 10f, 10f);
+                g.FillEllipse(thumb, thumbX - 6f, y - 6f, 12f, 12f);
             if (Focused && ShowFocusCues && Enabled)
                 UiTheme.DrawRound(g, new RectangleF(1, y - 10, Width - 2, 20), 4f, UiTheme.TextSecondary, 1f);
         }
