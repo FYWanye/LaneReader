@@ -64,6 +64,52 @@ namespace LaneReader
         public static long Now { get { return Stopwatch.GetTimestamp(); } }
     }
 
+    /// <summary>
+    /// Append-only diagnostics shared by the memory-reading modules (shared memory,
+    /// ReadProcessMemory clock scan, path scan). Writes to "lanereader.mem.log" next to the
+    /// running EXE, or to the file named by the LREADER_MEMLOG environment variable.
+    /// Identical messages are rate-limited (one line per 5 s per key) so a game that stays
+    /// broken cannot flood the disk. Never throws.
+    /// </summary>
+    internal static class MemLog
+    {
+        private static readonly object Gate = new object();
+        private static string LastKey;
+        private static long LastTick;
+        private static readonly string PathOverride =
+            Environment.GetEnvironmentVariable("LREADER_MEMLOG");
+
+        public static void Write(string key, string text)
+        {
+            try
+            {
+                lock (Gate)
+                {
+                    long now = DateTime.UtcNow.Ticks;
+                    if (key == LastKey && now - LastTick < TimeSpan.TicksPerSecond * 5) return;
+                    LastKey = key;
+                    LastTick = now;
+                    string file = PathOverride;
+                    if (string.IsNullOrEmpty(file))
+                        file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "lanereader.mem.log");
+                    File.AppendAllText(file,
+                        DateTime.Now.ToString("HH:mm:ss.fff") + " [" + key + "] " + text + Environment.NewLine);
+                }
+            }
+            catch { }
+        }
+
+        public static string Hex(byte[] b, int offset, int count)
+        {
+            if (b == null) return "<null>";
+            int end = Math.Min(offset + count, b.Length);
+            if (end <= offset) return "";
+            var sb = new StringBuilder((end - offset) * 3);
+            for (int i = offset; i < end; i++) sb.Append(b[i].ToString("X2")).Append(' ');
+            return sb.ToString();
+        }
+    }
+
     /// <summary>Reads FrostBeat's MMF write-only-by-game, read-only-here. No injection.</summary>
     public sealed class MmfReader : IDisposable
     {
@@ -113,7 +159,14 @@ namespace LaneReader
                     map = MemoryMappedFile.OpenExisting(Wire.Name(pid), MemoryMappedFileRights.Read);
                     view = map.CreateViewAccessor(0L, 0L, MemoryMappedFileAccess.Read);
                 }
-                catch { Dispose(); return null; }
+                catch (Exception ex)
+                {
+                    MemLog.Write("mmf.open",
+                        "pid=" + pid + " name=" + Wire.Name(pid) + " " + ex.GetType().Name + ": " + ex.Message +
+                        " — 游戏内读取模块未安装/未运行（游戏更新后需重装 FrostBeat 桥）");
+                    Dispose();
+                    return null;
+                }
             }
             try
             {
@@ -128,11 +181,25 @@ namespace LaneReader
                         busy = true;
                         // Keep the previous stable object and its Beat array intact. A game
                         // that stays mid-update is busy, not disconnected.
-                        if (attempt == 4) return lastGood;
+                        if (attempt == 4)
+                        {
+                            MemLog.Write("mmf.busy",
+                                "pid=" + pid + " seq 卡在更新中 seq=0x" + seq0.ToString("X") +
+                                " head=" + HexAt(0, 16) + " — 桥活着但一直没写完？");
+                            return lastGood;
+                        }
                         continue;
                     }
                     busy = false;
-                    if (view.ReadInt32(4L) != Wire.Magic || view.ReadInt32(8L) != pid) return null;
+                    int magic = view.ReadInt32(4L);
+                    int mapPid = view.ReadInt32(8L);
+                    if (magic != Wire.Magic || mapPid != pid)
+                    {
+                        MemLog.Write("mmf.magic",
+                            "pid=" + pid + " magic=" + magic + " (期望 " + Wire.Magic + ") mapPid=" + mapPid +
+                            " seq=0x" + seq0.ToString("X") + " head=" + HexAt(0, 32) + " — 桥版本/布局不匹配");
+                        return null;
+                    }
 
                     Snapshot s = new Snapshot();
                     s.Pid = pid;
@@ -149,10 +216,43 @@ namespace LaneReader
 
                     int count = view.ReadInt32(56L);
                     if (count < 0 || count > Wire.MaxEvents || s.Pitch <= 0.0 ||
-                        double.IsNaN(s.Song) || double.IsInfinity(s.Song)) return null;
+                        double.IsNaN(s.Song) || double.IsInfinity(s.Song))
+                    {
+                        MemLog.Write("mmf.invalid",
+                            "pid=" + pid + " count=" + count + " song=" + s.Song.ToString("R") +
+                            " pitch=" + s.Pitch.ToString("R") + " version=" + s.Version +
+                            " flags=0x" + s.Flags.ToString("X") +
+                            " songHex=" + HexAt(40, 16) + " pitchHex=" + HexAt(48, 16) + " — 数值非法，快照丢弃");
+                        return null;
+                    }
 
-                    int gcount = includeGrades ? view.ReadInt32(Wire.GradeOffset) : 0;
-                    if (includeGrades && gcount >= 0 && gcount <= Wire.MaxEvents)
+                    // The original FrostBeat bridge maps only 2 MB and has no judgement
+                    // region at all; the fixed bridge maps 8 MB. Treat a missing region as
+                    // "no judgements" instead of failing the whole snapshot.
+                    int gcount = 0;
+                    if (includeGrades)
+                    {
+                        long need = (long)Wire.GradeOffset + 4L;
+                        if (view.Capacity >= need + 4L)
+                        {
+                            gcount = view.ReadInt32(Wire.GradeOffset);
+                            long full = need + (long)gcount * 4L;
+                            if (gcount < 0 || gcount > Wire.MaxEvents || view.Capacity < full)
+                            {
+                                MemLog.Write("mmf.grade",
+                                    "pid=" + pid + " cap=" + view.Capacity + " gcount=" + gcount +
+                                    " need=" + full + " — 判定区布局不符（旧版 2MB 桥？），本次跳过判定");
+                                gcount = 0;
+                            }
+                        }
+                        else
+                        {
+                            MemLog.Write("mmf.grade",
+                                "pid=" + pid + " cap=" + view.Capacity + " need=" + need +
+                                " — 映射容量不足，判定区跳过（旧版 2MB 桥）");
+                        }
+                    }
+                    if (gcount > 0)
                     {
                         int[] garr = grades;
                         if (garr == null || garr.Length != gcount)
@@ -198,6 +298,11 @@ namespace LaneReader
                         lastVersion = s.Version;
                         beats = arr;
                         s.Beats = arr;
+                        if (lastGood == null)
+                            MemLog.Write("mmf.ok",
+                                "pid=" + pid + " 共享内存可用 version=" + s.Version + " count=" + count +
+                                " song=" + s.Song.ToString("R") + " pitch=" + s.Pitch.ToString("R") +
+                                " flags=0x" + s.Flags.ToString("X") + " state=" + s.GameState);
                         lastGood = s;
                         return s;
                     }
@@ -205,8 +310,27 @@ namespace LaneReader
                     if (attempt == 4) return lastGood;
                 }
             }
-            catch { Dispose(); return null; }
+            catch (Exception ex)
+            {
+                MemLog.Write("mmf.read",
+                    "pid=" + pid + " " + ex.GetType().Name + ": " + ex.Message +
+                    " — 映射布局/容量不匹配，读取中止");
+                Dispose();
+                return null;
+            }
             return lastGood;
+        }
+
+        /// <summary>Raw bytes at <paramref name="at"/> as a hex string, for failure logs.</summary>
+        private string HexAt(long at, int n)
+        {
+            try
+            {
+                byte[] b = new byte[n];
+                view.ReadArray(at, b, 0, n);
+                return MemLog.Hex(b, 0, n);
+            }
+            catch { return "<unreadable>"; }
         }
 
         private string Text(int at)
@@ -214,7 +338,24 @@ namespace LaneReader
             int len = view.ReadInt32(at);
             if (len < 0 || len > textBuffer.Length - 4) len = 0;
             view.ReadArray(at + 4, textBuffer, 0, len);
-            return Encoding.UTF8.GetString(textBuffer, 0, len);
+            string s = Encoding.UTF8.GetString(textBuffer, 0, len);
+            // A mismatched bridge layout shows up as control characters / U+FFFD here.
+            // Clean the string and log the raw bytes once so the layout drift is visible.
+            bool cleaned = false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c < ' ' || c == '\uFFFD')
+                {
+                    s = s.Substring(0, i) + "?" + s.Substring(i + 1);
+                    cleaned = true;
+                }
+            }
+            if (cleaned)
+                MemLog.Write("mmf.text",
+                    "at=" + at + " len=" + len + " raw=" + MemLog.Hex(textBuffer, 0, Math.Min(len, 48)) +
+                    " — 文本含控制字符/非法 UTF-8，已清洗: " + s);
+            return s;
         }
 
         /// <summary>Live song time, interpolated with the high-resolution clock.</summary>

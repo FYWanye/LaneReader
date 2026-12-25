@@ -99,13 +99,20 @@ namespace LaneReader
             var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (shouldCancel == null) shouldCancel = () => false;
             IntPtr h = OpenProcess(ACCESS, false, pid);
-            if (h == IntPtr.Zero) return new List<string>(found);
+            if (h == IntPtr.Zero)
+            {
+                MemLog.Write("path.openfail", "pid=" + pid + " err=" + Marshal.GetLastWin32Error());
+                return new List<string>(found);
+            }
             try
             {
                 MBI m = new MBI();
                 int sz = Marshal.SizeOf(typeof(MBI));
                 IntPtr p = IntPtr.Zero;
                 long scannedBytes = 0;
+                int unreadable = 0;
+                int hitLogs = 0;
+                var sw = System.Diagnostics.Stopwatch.StartNew();
                 while (!shouldCancel() && VirtualQueryEx(h, p, out m, (uint)sz) != 0)
                 {
                     long size = m.Size.ToInt64();
@@ -121,12 +128,45 @@ namespace LaneReader
                             scannedBytes += r;
                             Collect(Encoding.Unicode.GetString(buf, 0, r), found, shouldCancel);
                             Collect(Encoding.ASCII.GetString(buf, 0, r), found, shouldCancel);
+                            // Log the raw bytes around the first few ".adofai" hits so a
+                            // garbled candidate can be reproduced without a debugger.
+                            for (int i = 0; i + 7 <= r && hitLogs < 16; i++)
+                            {
+                                if (buf[i] == (byte)'.' && buf[i + 1] == (byte)'a' &&
+                                    (buf[i + 2] == (byte)'d' || buf[i + 2] == (byte)'D') &&
+                                    (buf[i + 3] == (byte)'o' || buf[i + 3] == (byte)'O') &&
+                                    (buf[i + 4] == (byte)'f' || buf[i + 4] == (byte)'F') &&
+                                    (buf[i + 5] == (byte)'a' || buf[i + 5] == (byte)'A') &&
+                                    (buf[i + 6] == (byte)'i' || buf[i + 6] == (byte)'I'))
+                                {
+                                    int from = Math.Max(0, i - 24);
+                                    int cnt = Math.Min(r - from, 96);
+                                    MemLog.Write("path.hit" + hitLogs,
+                                        "pid=" + pid + " region=0x" + m.Base.ToInt64().ToString("X") +
+                                        " off=0x" + (m.Base.ToInt64() + i).ToString("X") +
+                                        " raw=" + MemLog.Hex(buf, from, cnt));
+                                    hitLogs++;
+                                    if (hitLogs >= 16) break;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            unreadable++;
+                            if (unreadable == 1)
+                                MemLog.Write("path.unread",
+                                    "pid=" + pid + " region=0x" + m.Base.ToInt64().ToString("X") +
+                                    " size=" + cap + " err=" + Marshal.GetLastWin32Error());
                         }
                     }
                     long next = m.Base.ToInt64() + size;
                     if (next <= p.ToInt64()) break;
                     p = new IntPtr(next);
                 }
+                sw.Stop();
+                MemLog.Write("path.scan",
+                    "pid=" + pid + " bytes=" + scannedBytes + " unreadable=" + unreadable +
+                    " candidates=" + found.Count + " time=" + sw.Elapsed.TotalSeconds.ToString("F1") + "s");
             }
             finally
             {
@@ -146,14 +186,31 @@ namespace LaneReader
                 while (st > 0 && st > idx - 520 && s[st - 1] != '\0' && s[st - 1] != '\r' &&
                        s[st - 1] != '\n' && s[st - 1] != '\t' && s[st - 1] != '"')
                     st--;
-                string frag = s.Substring(st, Math.Min(end - st, 600));
+                // A real level path ENDS at ".adofai". Cut the fragment at the first control
+                // character after the match so trailing heap noise is never part of the
+                // candidate; this is what turned raw binary into garbled paths.
+                int trimEnd = end;
+                while (trimEnd < s.Length && trimEnd < end + 64 && s[trimEnd] >= ' ') trimEnd++;
+                string frag = s.Substring(st, Math.Min(trimEnd - st, 600));
                 frag = frag.Trim();
-                if (frag.Length > 4 && !frag.StartsWith("http", StringComparison.OrdinalIgnoreCase) &&
+                if (frag.Length > 4 && frag.EndsWith(".adofai", StringComparison.OrdinalIgnoreCase) &&
+                    !frag.StartsWith("http", StringComparison.OrdinalIgnoreCase) &&
+                    HasNoControlChars(frag) &&
                     (frag.Contains(":") || frag.Contains("\\") || frag.Contains("/")))
                     found.Add(frag);
                 idx = end;
                 if (found.Count > 300) return;
             }
+        }
+
+        private static bool HasNoControlChars(string s)
+        {
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c < ' ' || c == '\uFFFD') return false;
+            }
+            return true;
         }
     }
 }

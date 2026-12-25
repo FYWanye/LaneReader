@@ -4,6 +4,7 @@ set "SRC=%~dp0src"
 set "OUT=%~dp0out"
 set "DEV=%~dp0tests"
 set "TOOLS=%~dp0tools"
+set "FROSTBEAT=%~dp0frostbeat"
 set "CSC=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%OUT%" mkdir "%OUT%"
 
@@ -27,6 +28,7 @@ if exist "%REF%\mscorlib.dll" (
     /reference:"%REF%\mscorlib.dll" /reference:"%REF%\System.dll" ^
     /reference:"%REF%\System.Core.dll" /reference:"%REF%\System.Drawing.dll" ^
     /reference:"%REF%\System.Windows.Forms.dll" /reference:"%REF%\System.IO.Compression.dll" ^
+    /reference:"%REF%\System.Xml.dll" /reference:"%FROSTBEAT%\Mono.Cecil.dll" ^
     /resource:"%SRC%\assets\DefaultNoteBlue.png",LaneReader.DefaultNoteBlue.png ^
     /resource:"%SRC%\assets\DefaultNoteWhite.png",LaneReader.DefaultNoteWhite.png ^
     /resource:"%SRC%\assets\DefaultNoteBlueHold.png",LaneReader.DefaultNoteBlueHold.png ^
@@ -36,11 +38,13 @@ if exist "%REF%\mscorlib.dll" (
     "%SRC%\SettingsStore.cs" "%SRC%\SettingsUi.cs" "%SRC%\SettingRows.cs" "%SRC%\SkinImporter.cs" "%SRC%\OsuSkin.cs" "%SRC%\SettingsForm.cs" ^
     "%SRC%\FingeringPlanner.cs" "%SRC%\TimeResetPlanner.cs" ^
     "%SRC%\HandPlanner.cs" "%SRC%\DoublePressMerge.cs" ^
+    "%SRC%\BridgePatcher.cs" ^
     "%SRC%\PlannerBridge.cs" "%SRC%\OverlayForm.cs" "%SRC%\Program.cs"
 ) else (
   "%CSC%" /nologo /langversion:5 /target:winexe /out:"%OUT%\LaneReaderOverlay.exe" ^
   /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll ^
   /r:System.IO.Compression.dll ^
+  /r:System.Xml.dll /r:"%FROSTBEAT%\Mono.Cecil.dll" ^
   /resource:"%SRC%\assets\DefaultNoteBlue.png",LaneReader.DefaultNoteBlue.png ^
   /resource:"%SRC%\assets\DefaultNoteWhite.png",LaneReader.DefaultNoteWhite.png ^
   /resource:"%SRC%\assets\DefaultNoteBlueHold.png",LaneReader.DefaultNoteBlueHold.png ^
@@ -50,6 +54,7 @@ if exist "%REF%\mscorlib.dll" (
   "%SRC%\SettingsStore.cs" "%SRC%\SettingsUi.cs" "%SRC%\SettingRows.cs" "%SRC%\SkinImporter.cs" "%SRC%\OsuSkin.cs" "%SRC%\SettingsForm.cs" ^
   "%SRC%\FingeringPlanner.cs" "%SRC%\TimeResetPlanner.cs" ^
   "%SRC%\HandPlanner.cs" "%SRC%\DoublePressMerge.cs" ^
+  "%SRC%\BridgePatcher.cs" ^
   "%SRC%\PlannerBridge.cs" "%SRC%\OverlayForm.cs" "%SRC%\Program.cs"
 )
 if errorlevel 1 exit /b 1

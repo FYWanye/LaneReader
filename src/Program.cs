@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Windows.Forms;
 
 namespace LaneReader
@@ -20,6 +21,7 @@ namespace LaneReader
         [STAThread]
         private static void Main(string[] args)
         {
+            HookCecilResolver();
             DebugLog = Environment.GetEnvironmentVariable("LREADER_DEBUG") == "1";
             PerfLogging = DebugLog || Environment.GetEnvironmentVariable("LREADER_PERF") == "1";
             // Settings location, in priority order:
@@ -141,6 +143,43 @@ namespace LaneReader
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new OverlayForm(settings));
+        }
+
+        /// <summary>
+        /// Mono.Cecil.dll ships either next to the overlay or in a FrostBeat
+        /// subfolder (dist layout). Resolve it from either place on demand so the
+        /// one-click repair works in both deployments.
+        /// </summary>
+        private static void HookCecilResolver()
+        {
+            try
+            {
+                AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs args)
+                {
+                    if (args.Name == null) return null;
+                    if (args.Name != "Mono.Cecil" &&
+                        !args.Name.StartsWith("Mono.Cecil,", StringComparison.Ordinal))
+                    {
+                        return null;
+                    }
+                    string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                    string[] candidates = new string[]
+                    {
+                        Path.Combine(baseDir, "Mono.Cecil.dll"),
+                        Path.Combine(baseDir, "FrostBeat", "Mono.Cecil.dll")
+                    };
+                    foreach (string c in candidates)
+                    {
+                        try
+                        {
+                            if (File.Exists(c)) return Assembly.LoadFrom(c);
+                        }
+                        catch { }
+                    }
+                    return null;
+                };
+            }
+            catch { }
         }
 
         /// <summary>

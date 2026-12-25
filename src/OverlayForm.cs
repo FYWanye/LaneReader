@@ -77,10 +77,14 @@ namespace LaneReader
         private readonly SongClock clock = new SongClock();
         private readonly LiveChart live = new LiveChart();
         private readonly ChartPathScanner scanner = new ChartPathScanner();
+        private readonly BridgePatcher bridgePatcher = new BridgePatcher();
         private string settingsPath;
         private OverlaySettings cfg;
         private OsuSkin skin = new OsuSkin();
         private SettingsForm settingsForm;
+        private Rectangle bridgeBannerRect = Rectangle.Empty;
+        private Point mouseDownPos;
+        private bool mouseMoved;
 
         private int gamePid;
         private long lastFindMs;
@@ -207,6 +211,7 @@ namespace LaneReader
             menu.Items.Add("设置… (F8)").Click += delegate { OpenSettings(); };
             menu.Items.Add("鼠标穿透").Click += delegate { SetClickThrough(!cfg.ClickThrough); };
             menu.Items.Add("显示/隐藏 (F2)").Click += delegate { Visible = !Visible; };
+            menu.Items.Add("安装/修复 FrostBeat 补丁").Click += delegate { RequestBridgeRepair(); };
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("退出").Click += delegate { Close(); };
             ContextMenuStrip = menu;
@@ -424,6 +429,7 @@ namespace LaneReader
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
+            bridgePatcher.Start();
             TimeBeginPeriod(1);
             ApplyClickThrough();
             UpdateRefresh();
@@ -464,6 +470,7 @@ namespace LaneReader
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             StopFramePump();
+            bridgePatcher.Dispose();
             TimeEndPeriod(1);
             for (int i = 1; i <= 13; i++) UnregisterHotKey(Handle, i);
             cfg.X = Left; cfg.Y = Top;
@@ -668,6 +675,18 @@ namespace LaneReader
             ApplyClickThrough();
             TrySaveSettings();
             status = on ? "鼠标穿透：开" : "鼠标穿透：关";
+        }
+
+        /// <summary>
+        /// Entry point for the one-click repair: banner pill, banner click or the
+        /// context-menu item. The actual install runs on BridgePatcher's worker
+        /// thread; if the game is running it waits for the user to close it.
+        /// </summary>
+        private void RequestBridgeRepair()
+        {
+            if (bridgePatcher.Working) return;
+            bridgePatcher.RequestRepair();
+            status = "已请求安装/修复 FrostBeat 补丁";
         }
 
         private void ApplyClickThrough()
@@ -1026,6 +1045,7 @@ namespace LaneReader
             RecordMotion(qpc, song, showNotes);
 
             string header = line1 + "\n" + line2 + (planSummary.Length > 0 ? "\n" + planSummary : "");
+            if (bridgePatcher.BannerVisible) header += "\n<bridge>" + bridgePatcher.BannerText;
             bool moving = showFrame && showNotes && !double.IsNaN(song) &&
                           (!presented || Math.Abs(song - lastRenderedSong) > 1e-6);
             bool flashActive = false;
@@ -1047,6 +1067,7 @@ namespace LaneReader
             if (cfg.ShowLabels) DrawHeader(line1, line2);
             DrawPerformanceMonitor();
             if (showFrame && showNotes && !double.IsNaN(song)) DrawNotesFast(song);
+            DrawBridgeBanner(w, h);
             long t1 = Environment.TickCount;
 
             lastHeader = header;
@@ -1688,6 +1709,62 @@ namespace LaneReader
             frameG.DrawImageUnscaled(headerBmp, 0, 0);
         }
 
+        /// <summary>
+        /// In-panel status banner for the FrostBeat bridge. It appears only when
+        /// there is something to tell (not installed, broken, installing, result),
+        /// drawn over the top of the playfield so existing UI keeps its layout.
+        /// </summary>
+        private void DrawBridgeBanner(int w, int h)
+        {
+            bridgeBannerRect = Rectangle.Empty;
+            if (!bridgePatcher.BannerVisible || frameG == null) return;
+            EnsureTextResources();
+            float titleY, statusY, planY, headerBottom;
+            GetHeaderMetrics(out titleY, out statusY, out planY, out headerBottom);
+
+            int bh = 34;
+            int by = (int)headerBottom + 4;
+            if (by + bh > h - 4) by = Math.Max(4, h - bh - 4);
+            Rectangle rect = new Rectangle(8, by, Math.Max(20, w - 16), bh);
+
+            string text = bridgePatcher.BannerText;
+            int pillReserve = 0;
+            Rectangle pillRect = Rectangle.Empty;
+            const string PillText = "一键修复";
+            if (bridgePatcher.ActionAvailable)
+            {
+                SizeF ps = frameG.MeasureString(PillText, subFont);
+                int pillW = (int)ps.Width + 22;
+                pillRect = new Rectangle(rect.Right - pillW - 8, rect.Y + 5, pillW, rect.Height - 10);
+                pillReserve = pillW + 12;
+            }
+            RectangleF textRect = new RectangleF(
+                rect.X + 10, rect.Y, rect.Width - 18 - pillReserve, rect.Height);
+
+            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+            {
+                sf.Trimming = StringTrimming.EllipsisCharacter;
+                sf.FormatFlags = StringFormatFlags.NoWrap;
+                sf.LineAlignment = StringAlignment.Center;
+                using (SolidBrush back = new SolidBrush(Color.FromArgb(235, 8, 12, 22)))
+                {
+                    FillRoundRect(frameG, rect.X, rect.Y, rect.Width, rect.Height, 6f, back);
+                }
+                frameG.DrawString(text, subFont, statusBrush, textRect, sf);
+                if (pillRect.Width > 0)
+                {
+                    using (SolidBrush pill = new SolidBrush(Color.FromArgb(250, 224, 150, 72)))
+                    using (SolidBrush pillText = new SolidBrush(Color.FromArgb(255, 18, 14, 10)))
+                    {
+                        FillRoundRect(frameG, pillRect.X, pillRect.Y, pillRect.Width, pillRect.Height, 5f, pill);
+                        frameG.DrawString(PillText, subFont, pillText,
+                            new RectangleF(pillRect.X, pillRect.Y, pillRect.Width, pillRect.Height), sf);
+                    }
+                }
+            }
+            bridgeBannerRect = rect;
+        }
+
         private void RecordFrame(long now)
         {
             if (lastFrameSampleQpc > 0)
@@ -2202,13 +2279,24 @@ namespace LaneReader
         protected override void OnMouseDown(MouseEventArgs e)
         {
             if (cfg.ClickThrough) { base.OnMouseDown(e); return; }
-            if (e.Button == MouseButtons.Left) { dragging = true; dragOffset = new Point(e.X, e.Y); }
+            if (e.Button == MouseButtons.Left)
+            {
+                dragging = true;
+                dragOffset = new Point(e.X, e.Y);
+                mouseDownPos = new Point(e.X, e.Y);
+                mouseMoved = false;
+            }
             base.OnMouseDown(e);
         }
         protected override void OnMouseMove(MouseEventArgs e)
         {
             if (dragging)
             {
+                if (!mouseMoved &&
+                    (Math.Abs(e.X - mouseDownPos.X) > 3 || Math.Abs(e.Y - mouseDownPos.Y) > 3))
+                {
+                    mouseMoved = true;
+                }
                 // Free drag across monitors and below the work area; clamping only happens
                 // on startup / settings apply, never while the user is moving the window.
                 Left = Control.MousePosition.X - dragOffset.X;
@@ -2221,8 +2309,16 @@ namespace LaneReader
             if (dragging)
             {
                 dragging = false;
-                cfg.X = Left; cfg.Y = Top;
-                TrySaveSettings();
+                if (!mouseMoved && e.Button == MouseButtons.Left &&
+                    bridgeBannerRect.Width > 0 && bridgeBannerRect.Contains(e.Location))
+                {
+                    RequestBridgeRepair();
+                }
+                else
+                {
+                    cfg.X = Left; cfg.Y = Top;
+                    TrySaveSettings();
+                }
             }
             base.OnMouseUp(e);
         }
