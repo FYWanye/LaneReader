@@ -1307,7 +1307,9 @@ namespace LaneReader
             foreach (Control c in Controls)
                 if (c != null && c.Visible && !c.IsDisposed)
                     bottom = Math.Max(bottom, c.Bottom);
-            return bottom + BottomPad;
+            // c.Bottom is already shifted up by scrollOffset, so add it back to get the
+            // unscrolled (logical) content height, independent of the current scroll position.
+            return bottom + scrollOffset + BottomPad;
         }
 
         private int MaxScroll()

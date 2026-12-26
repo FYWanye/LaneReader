@@ -56,7 +56,7 @@ namespace LaneReader
         private const int NavW = 172;
         private const int CardMargin = 24;
         private const int CardGap = 14;
-        private const int CardBottomPad = 16;
+        private const int CardBottomPad = 14;   // matches the 14px card corner radius
         private const int RowHeight = 56;
         private const int ExpandMs = 300;
         private const int WM_PRINT = 0x0317;
