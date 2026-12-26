@@ -1117,7 +1117,7 @@ internal static class LayoutTests
 
             Panel content = null;
             Button skinButton = null;
-            foreach (Control control in form.Controls)
+            foreach (Control control in DescendantsAndSelf(form))
             {
                 Panel panel = control as Panel;
                 if (panel != null && "settingsContent".Equals(Convert.ToString(panel.Tag, CultureInfo.InvariantCulture))) content = panel;
@@ -1155,7 +1155,7 @@ internal static class LayoutTests
 
             Panel content = null;
             Button[] navigation = null;
-            foreach (Control topLevel in form.Controls)
+            foreach (Control topLevel in DescendantsAndSelf(form))
             {
                 Panel panel = topLevel as Panel;
                 if (panel != null && "settingsContent".Equals(Convert.ToString(panel.Tag, CultureInfo.InvariantCulture))) content = panel;

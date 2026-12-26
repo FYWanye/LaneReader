@@ -1284,6 +1284,7 @@ namespace LaneReader
         private const int ThumbMin = 24;
         private const int BottomPad = 14;       // trailing space after the last card
 
+        private readonly ContentHost contentHost;
         private int scrollOffset;
         private bool thumbHot;
         private bool thumbDragging;
@@ -1295,21 +1296,46 @@ namespace LaneReader
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             DoubleBuffered = true;
+
+            // One fixed host holds every card at its logical position; scrolling only moves
+            // this single container, so MouseMove never reflows the individual cards.
+            // Created before the AutoScroll toggle below, because toggling scroll state
+            // triggers a layout pass that dereferences contentHost.
+            contentHost = new ContentHost
+            {
+                AutoScroll = false,
+                BackColor = UiTheme.Bg,
+                Dock = DockStyle.None,
+                Location = Point.Empty,
+                Size = new Size(0, 0)
+            };
+            Controls.Add(contentHost);
+
             AutoScroll = false;
             BackColor = UiTheme.Bg;
         }
 
+        public Panel Content { get { return contentHost; } }
         public int ScrollOffset { get { return scrollOffset; } }
+
+        private sealed class ContentHost : Panel
+        {
+            public ContentHost()
+            {
+                SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                         ControlStyles.OptimizedDoubleBuffer, true);
+                DoubleBuffered = true;
+            }
+        }
 
         private int ContentHeight()
         {
+            if (contentHost == null) return 0;
             int bottom = 0;
-            foreach (Control c in Controls)
+            foreach (Control c in contentHost.Controls)
                 if (c != null && c.Visible && !c.IsDisposed)
                     bottom = Math.Max(bottom, c.Bottom);
-            // c.Bottom is already shifted up by scrollOffset, so add it back to get the
-            // unscrolled (logical) content height, independent of the current scroll position.
-            return bottom + scrollOffset + BottomPad;
+            return bottom + BottomPad;
         }
 
         private int MaxScroll()
@@ -1317,43 +1343,44 @@ namespace LaneReader
             return Math.Max(0, ContentHeight() - ClientSize.Height);
         }
 
-        /// <summary>
-        /// Applies the offset by moving every card by the difference, so the single source
-        /// of truth stays this.scrollOffset and children never drift out of sync. Cards keep
-        /// their creation Y (logical position); scrolling only shifts them by this delta.
-        /// </summary>
-        private void ApplyOffset(int target)
+        public void ScrollTo(int pos)
         {
             int max = MaxScroll();
-            if (target < 0) target = 0;
-            if (target > max) target = max;
-            int delta = scrollOffset - target;
-            scrollOffset = target;
-            foreach (Control c in Controls)
-                if (!c.IsDisposed) c.Top += delta;
+            if (pos < 0) pos = 0;
+            if (pos > max) pos = max;
+            scrollOffset = pos;
+            ApplyScrollPosition();
+        }
+
+        private void ApplyScrollPosition()
+        {
+            contentHost.Top = -scrollOffset;
             Invalidate();
         }
 
-        public void ScrollTo(int pos)
+        private void LayoutContent()
         {
-            ApplyOffset(pos);
-        }
-
-        private void ClampAndReposition()
-        {
-            ApplyOffset(scrollOffset);
+            if (contentHost == null) return;
+            int width = Math.Max(0, ClientSize.Width - TrackWidth);
+            int height = ContentHeight();
+            if (contentHost.Width != width || contentHost.Height != height)
+                contentHost.Size = new Size(width, height);
+            int max = MaxScroll();
+            if (scrollOffset < 0) scrollOffset = 0;
+            else if (scrollOffset > max) scrollOffset = max;
+            ApplyScrollPosition();
         }
 
         protected override void OnLayout(LayoutEventArgs levent)
         {
             base.OnLayout(levent);
-            ClampAndReposition();
+            LayoutContent();
         }
 
         protected override void OnResize(EventArgs eventargs)
         {
             base.OnResize(eventargs);
-            ClampAndReposition();
+            LayoutContent();
         }
 
         private RectangleF ThumbRect()

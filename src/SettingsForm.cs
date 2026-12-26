@@ -130,7 +130,7 @@ namespace LaneReader
 
             card.Dock = DockStyle.Fill;
             card.BackColor = Bg;
-            card.Tag = "settingsContent";
+            card.Content.Tag = "settingsContent";
             card.Resize += delegate
             {
                 LayoutCards();
@@ -417,7 +417,7 @@ namespace LaneReader
         private Control[] CardList()
         {
             var list = new List<Control>();
-            foreach (Control c in card.Controls) list.Add(c);
+            foreach (Control c in card.Content.Controls) list.Add(c);
             return list.ToArray();
         }
 
@@ -545,7 +545,7 @@ namespace LaneReader
         {
             if (card == null || card.IsDisposed) return;
             int width = AvailableCardWidth();
-            foreach (Control c in card.Controls)
+            foreach (Control c in card.Content.Controls)
             {
                 Panel p = c as Panel;
                 if (p != null && p.Width != width) p.Width = width;
@@ -706,7 +706,7 @@ namespace LaneReader
             Row(window, "目标帧率", "悬浮窗渲染帧率，越高越流畅、占用越高", Number("targetFps", OverlaySettings.TargetFpsMin, OverlaySettings.TargetFpsMax, cfg.TargetFps), 42 + RowHeight * 3, false);
             Row(window, "鼠标穿透", "开启后悬浮窗不响应鼠标，可在托盘图标菜单中关闭", Toggle("clickThrough", cfg.ClickThrough), 42 + RowHeight * 4, false);
             Row(window, "显示 FPS 与帧时间", "在悬浮窗右上角显示帧率与尾帧耗时", Toggle("showFps", cfg.ShowFps), 42 + RowHeight * 5, false);
-            card.Controls.Add(window);
+            card.Content.Controls.Add(window);
             y += window.Height + CardGap;
 
             var header = Card(y, 42 + RowHeight * 5);
@@ -722,7 +722,7 @@ namespace LaneReader
             Row(header, "显示状态栏", "", showStatus, 42 + RowHeight * 2, true);
             Row(header, "显示排键提示", "", showPlan, 42 + RowHeight * 3, true);
             AddFontSizeRow(header, 42 + RowHeight * 4, master);
-            card.Controls.Add(header);
+            card.Content.Controls.Add(header);
             y += header.Height + CardGap;
 
             var judgment = Card(y, 42 + RowHeight * 2);
@@ -730,7 +730,7 @@ namespace LaneReader
             SliderValuePair approach = Slider("approach", 30, 800, (int)Math.Round(cfg.Approach * 100), " 秒", 2);
             Row(judgment, "音符提前量", "数值越大，音符越早进入视野", approach, 42, false);
             Row(judgment, "显示小节线", "在轨道之间显示小节分隔线", Toggle("showBarLines", cfg.ShowBarLines), 42 + RowHeight, false);
-            card.Controls.Add(judgment);
+            card.Content.Controls.Add(judgment);
         }
 
         // ------------------------------------------------------------ skin
@@ -796,7 +796,7 @@ namespace LaneReader
             sourceGroup.Controls.Add(browse, 1, 0);
             sourceGroup.Controls.Add(import, 2, 0);
             Row(paths, "皮肤来源", "选择皮肤文件夹，或直接导入 .osk / PNG", sourceGroup, 42 + RowHeight * 2 + 4, false);
-            card.Controls.Add(paths);
+            card.Content.Controls.Add(paths);
             y += paths.Height + CardGap;
 
             var rendering = Card(y, 42 + RowHeight * 3);
@@ -804,14 +804,14 @@ namespace LaneReader
             Row(rendering, "音符使用皮肤图片", "关闭后改用皮肤配色绘制色块", Toggle("noteImages", cfg.NoteImages), 42, false);
             Row(rendering, "显示舞台边框与灯光", "显示轨道两侧与判定线上的装饰", Toggle("showStage", cfg.ShowStage), 42 + RowHeight, false);
             Row(rendering, "判定线跟随皮肤 HitPosition", "使用皮肤定义的判定线位置", Toggle("skinSync", cfg.SkinSync), 42 + RowHeight * 2, false);
-            card.Controls.Add(rendering);
+            card.Content.Controls.Add(rendering);
             y += rendering.Height + CardGap;
 
             var speed = Card(y, 42 + RowHeight);
             Head(speed, "下落速度");
             SliderValuePair scroll = Slider("scrollSpeed", 1, 100, (int)Math.Round(cfg.ScrollSpeed), "", 0);
             Row(speed, "下落速度", "30 为标准速度，数值越大下落越快", scroll, 42, false);
-            card.Controls.Add(speed);
+            card.Content.Controls.Add(speed);
             RefreshSkinDescription();
         }
 
@@ -916,7 +916,7 @@ namespace LaneReader
             Row(plannerCard, "时间重置间隔 (ms)", "同一手连续击键的重置间隔，40–2000", DecimalNumber("resetMs", OverlaySettings.ResetMsMin, OverlaySettings.ResetMsMax, cfg.ResetMs, 1, 1), 42 + RowHeight * 2, false);
             Row(plannerCard, "轮指窗口 (ms)", "相邻音符可使用轮指的时间范围，40–2000", DecimalNumber("rollWindow", OverlaySettings.RollWindowMin, OverlaySettings.RollWindowMax, cfg.RollWindow, 1, 1), 42 + RowHeight * 3, false);
             Row(plannerCard, "双押合并阈值 (ms)", "设为 0 关闭双押合并，0–500", DecimalNumber("mergeMs", OverlaySettings.MergeMsMin, OverlaySettings.MergeMsMax, cfg.MergeMs, 1, 1), 42 + RowHeight * 4, false);
-            card.Controls.Add(plannerCard);
+            card.Content.Controls.Add(plannerCard);
         }
 
         // ------------------------------------------------------------ source
@@ -950,7 +950,7 @@ namespace LaneReader
             pathGroup.Controls.Add(chartPath, 0, 0);
             pathGroup.Controls.Add(browse, 1, 0);
             Row(sourceCard, "备用谱面路径", "自动回退或仅磁盘谱面模式使用的谱面文件", pathGroup, 42 + RowHeight + 4, false);
-            card.Controls.Add(sourceCard);
+            card.Content.Controls.Add(sourceCard);
         }
 
         // ------------------------------------------------------------ about
@@ -1014,7 +1014,7 @@ namespace LaneReader
                 "感谢冰与火之舞与 osu! 社区的谱面、皮肤与模组生态，以及所有为读谱体验提供反馈的玩家。",
                 18, 436, w, 44, UiTheme.TextSecondary, baseFont);
             about.Controls.Add(thanks);
-            card.Controls.Add(about);
+            card.Content.Controls.Add(about);
         }
 
         private static Label MakeInfoLabel(string text, int x, int y, int w, int h, Color color, Font font)
@@ -1040,7 +1040,7 @@ namespace LaneReader
             return null;
         }
 
-        private Control FindTagged(string tag) { return FindTagged(card, tag); }
+        private Control FindTagged(string tag) { return FindTagged(card.Content, tag); }
 
         private void SetTag(string tag, string value)
         {
