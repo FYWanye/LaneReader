@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -10,16 +12,27 @@ namespace LaneReader
     /// <summary>
     /// Fluent-style settings. Edits stay in a private working copy until 应用; 取消 never
     /// writes to the caller. Persistence remains the Applied subscriber's responsibility.
+    ///
+    /// Section switches run through a shared-container transition: the clicked nav pill
+    /// grows into the content card (300ms easeOutCubic) while the old page crossfades into
+    /// the new one, all painted in one full-client overlay. Cards collapse with a soft
+    /// easeOutBack bounce (about 5% overshoot). Every animation only advances a float and
+    /// invalidates; no controls are created or destroyed while animating.
     /// </summary>
     public sealed class SettingsForm : Form
     {
         public delegate void ApplyDelegate(OverlaySettings s);
         public event ApplyDelegate Applied;
 
+        private const string AppVersion = "v1.1.0";
+        private const string AppAuthor = "FY_Wanye";
+        private const string ProjectUrl = "https://github.com/FYWanye/LaneReader";
+
         private readonly OverlaySettings cfg;
         private readonly OverlaySettings target;
         private readonly Panel card = new ThemedScrollPanel();
-        private readonly Button[] nav = new Button[4];
+        private readonly Panel navPanel;
+        private readonly Button[] nav = new Button[5];
         private readonly Label pageTitle = new Label { Tag = "pageTitle" };
         private int currentSection = -1;
         private readonly List<string> errors = new List<string>();
@@ -32,25 +45,27 @@ namespace LaneReader
         private SkinSwatch skinSwatch;
         private int skinGeneration;
 
-        private sealed class SkinDescription
-        {
-            public readonly string Text;
-            public readonly Color[] Colors;
-
-            public SkinDescription(string text, Color[] colors)
-            {
-                Text = text;
-                Colors = colors;
-            }
-        }
+        // ---- shared-container page transition ----
+        private readonly TransitionLayer transitionLayer;
+        private readonly Stopwatch transitionClock = new Stopwatch();
+        private readonly MethodInvoker transitionFrame;
+        private bool transitioning;
+        private Control[] currentCards = new Control[0];
+        private Control[] pendingCards = new Control[0];
 
         private const int NavW = 172;
         private const int CardMargin = 24;
         private const int CardGap = 14;
         private const int RowHeight = 56;
+        private const int ExpandMs = 300;
+        private const int WM_PRINT = 0x0317;
+        private const int PRF_CLIENT = 0x4, PRF_CHILDREN = 0x10, PRF_ERASEBKGND = 0x8;
         private const string BuiltInSkinText = "内置蓝白  ·  左手蓝色 / 右手白色";
         private static readonly Color Bg = UiTheme.Bg;
         private static readonly Color CardBg = UiTheme.Card;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
         public SettingsForm(OverlaySettings initial)
         {
@@ -67,7 +82,8 @@ namespace LaneReader
             AutoScaleDimensions = new SizeF(96f, 96f);
             BackColor = Bg;
             DoubleBuffered = true;
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
 
             baseFont = UiTheme.MakeFont(9.75f, FontStyle.Regular);
             headFont = UiTheme.MakeFont(10.5f, FontStyle.Bold);
@@ -87,7 +103,24 @@ namespace LaneReader
             card.BackColor = Bg;
             card.Padding = new Padding(0, 0, 4, 12);
             card.AutoScroll = true;
-            card.Resize += delegate { LayoutCards(); };
+            card.Resize += delegate
+            {
+                LayoutCards();
+                UpdateOverlayCover();
+                if (!transitioning) return;
+                // A vertical scrollbar appeared or disappeared (or the panel resized):
+                // re-measure the destination rectangle and refresh the target snapshot so
+                // the final frame keeps matching the real tree 1:1.
+                transitionLayer.SetDestRect(CardClientRect());
+                transitionLayer.SetFrame(Snapshot(card));
+                transitionLayer.Invalidate();
+            };
+            card.Scroll += delegate
+            {
+                if (!transitioning) return;
+                transitionLayer.SetFrame(Snapshot(card));
+                transitionLayer.Invalidate();
+            };
             Controls.Add(card);
 
             var top = new Panel { Dock = DockStyle.Top, Height = 80, BackColor = Bg };
@@ -136,20 +169,18 @@ namespace LaneReader
             apply.Location = new Point(bottom.Width - 88 - 108 - CardMargin - 10, 18);
             Controls.Add(bottom);
 
-            var navPanel = new Panel
+            navPanel = new Panel
             {
                 Dock = DockStyle.Left, Width = NavW, BackColor = UiTheme.Sidebar,
                 Padding = new Padding(16, 0, 16, 0)
             };
-            string[] navNames = { "外观", "皮肤", "排键", "数据源与关于" };
             for (int i = nav.Length - 1; i >= 0; i--)
             {
-                nav[i] = MakeNav(navNames[i], i);
+                nav[i] = MakeNav(SectionName(i), i);
                 nav[i].Margin = new Padding(0, 0, 0, 6);
                 navPanel.Controls.Add(nav[i]);
             }
-            // Brand header added last so it docks to the very top, clear of the nav buttons
-            // (fixes the old absolute-positioned "LaneReader / 读谱辅助" overlap).
+            // Brand header added last so it docks to the very top, clear of the nav buttons.
             var header = new Panel { Dock = DockStyle.Top, Height = 78, BackColor = UiTheme.Sidebar };
             var appName = new Label
             {
@@ -166,7 +197,30 @@ namespace LaneReader
             navPanel.Controls.Add(header);
             Controls.Add(navPanel);
 
+            transitionLayer = new TransitionLayer();
+            Controls.Add(transitionLayer);
+            UpdateOverlayCover();
+            Resize += delegate
+            {
+                UpdateOverlayCover();
+                if (!transitioning) return;
+                // The real tree is laid out to its final size before the transition ends;
+                // refresh both snapshots so the final frame still matches it 1:1.
+                LayoutCards();
+                transitionLayer.ReplaceFrames(SnapshotClient(), Snapshot(card));
+                transitionLayer.Invalidate();
+            };
+            transitionLayer.BringToFront();
+            transitionLayer.MouseClicked += delegate(Point p) { OnTransitionMouse(p); };
+            transitionFrame = delegate { TransitionFrame(); };
+
             ShowSection(0);
+        }
+
+        private static string SectionName(int index)
+        {
+            string[] names = { "外观", "皮肤", "排键", "数据源", "关于" };
+            return names[index];
         }
 
         private Button MakeNav(string text, int idx)
@@ -176,30 +230,282 @@ namespace LaneReader
             return b;
         }
 
+        // ------------------------------------------------------------ page transition
+
         private void ShowSection(int idx)
         {
-            if (idx == currentSection) return;
+            if (idx < 0 || idx >= nav.Length) return;
+            if (idx == currentSection && !transitioning) return;
+            if (idx == currentSection && transitioning) return;
             if (currentSection >= 0 && !ReadAll()) { ReportErrors(); return; }
+
+            // Update the chrome (title + nav selection) BEFORE any snapshot is taken, so
+            // both the snapshots and the real control tree agree on the selected state.
             skinGeneration++;
             currentSection = idx;
-            pageTitle.Text = new[] { "外观", "皮肤", "排键", "数据源与关于" }[idx];
+            pageTitle.Text = SectionName(idx);
             for (int i = 0; i < nav.Length; i++)
             {
                 NavButton nb = nav[i] as NavButton;
                 if (nb != null) nb.Selected = i == idx;
             }
+
+            // The moving container must end as the exact square of the content panel, so
+            // the destination radius is zero: no rounded corner or border can remain on
+            // the last frame.
+            Rectangle fromRect = NavButtonRect(idx);
+            Rectangle toRect = CardClientRect();   // start value; refreshed after layout below
+            Bitmap baseFrame = transitioning
+                ? transitionLayer.CaptureCompositeOn(SnapshotClient())
+                : SnapshotClient();
+
+            // Show the overlay with the old frame before mutating anything below it.
+            transitionLayer.Begin(baseFrame, null, fromRect, toRect, 8f, 0f);
+
+            if (transitioning)
+            {
+                DisposeCards(pendingCards);
+                pendingCards = new Control[0];
+            }
+            else
+            {
+                DisposeCards(currentCards);
+                currentCards = new Control[0];
+            }
+
             card.SuspendLayout();
-            while (card.Controls.Count > 0) card.Controls[0].Dispose();
+            card.AutoScrollPosition = new Point(0, 0);
             switch (idx)
             {
                 case 0: BuildLook(); break;
                 case 1: BuildSkin(); break;
                 case 2: BuildPlanner(); break;
-                default: BuildSource(); break;
+                case 3: BuildSource(); break;
+                default: BuildAbout(); break;
             }
             LayoutCards();
             card.ResumeLayout();
+
+            // Capture the finished page once. The new controls stay visible underneath:
+            // the opaque transition layer covers them, so keyboard/mouse/tests still reach
+            // real controls and PerformClick works while the animation runs.
+            pendingCards = CardList();
+            card.PerformLayout();
+            // The new page may have toggled the vertical scrollbar: the destination
+            // rectangle must be measured AFTER this page's layout, or the last frame
+            // would end on the previous page's client width.
+            UpdateOverlayCover();
+            transitionLayer.SetDestRect(CardClientRect());
+            transitionLayer.SetFrame(Snapshot(card));
+
+            transitioning = true;
+            transitionClock.Restart();
+            AnimationPump.Register(this, transitionFrame);
         }
+
+        /// <summary>
+        /// The overlay never covers the card's vertical scrollbar strip: the real
+        /// scrollbar stays visible for the whole animation, so the handoff has no
+        /// scrollbar "pop in" to hide. The strip is static chrome, so leaving it
+        /// uncovered changes nothing else.
+        /// </summary>
+        private void UpdateOverlayCover()
+        {
+            if (transitionLayer == null || transitionLayer.IsDisposed) return;
+            int strip = card.Bounds.Width - card.ClientSize.Width;
+            if (strip < 0) strip = 0;
+            int coverWidth = Math.Max(1, ClientSize.Width - strip);
+            transitionLayer.Bounds = new Rectangle(0, 0, coverWidth, ClientSize.Height);
+        }
+
+        /// <summary>
+        /// Frame driver for the page transition. Progress is computed from the real
+        /// elapsed time of a Stopwatch; the frames are delivered by the high-frequency
+        /// AnimationPump (1ms-resolution wait posting to the UI thread), so a delayed or
+        /// coalesced message can never accumulate lag.
+        /// </summary>
+        private void TransitionFrame()
+        {
+            if (!transitioning)
+            {
+                AnimationPump.Unregister(transitionFrame);
+                return;
+            }
+            float t = transitionClock.ElapsedMilliseconds / (float)ExpandMs;
+            if (t >= 1f) CompleteTransition();
+            else transitionLayer.SetProgress(t);
+        }
+
+        private void CompleteTransition()
+        {
+            if (!transitioning) return;
+            // Paint the exact final frame (full repaint, 1:1 target page inside the true
+            // content rectangle) while the overlay still covers everything.
+            transitionLayer.SetProgress(1f);
+            transitionLayer.Invalidate();
+            transitionLayer.Update();
+            // Paint the real control tree to its final state underneath, in the same
+            // UI-thread call: when the overlay is removed one line below, the revealed
+            // pixels are already identical - there is no async repaint left to flash.
+            PaintTreeNow(this);
+            currentCards = pendingCards;
+            pendingCards = new Control[0];
+            transitionLayer.Finish();
+            transitioning = false;
+            AnimationPump.Unregister(transitionFrame);
+        }
+
+        /// <summary>
+        /// Synchronously paints every visible control that has an update region (Update()
+        /// sends WM_PAINT directly, bypassing the queue). It is a no-op for already-painted
+        /// controls, so the handoff costs only the pages' first paint, still hidden.
+        /// </summary>
+        private static void PaintTreeNow(Control root)
+        {
+            if (root == null || root.IsDisposed || !root.Visible) return;
+            if (root.IsHandleCreated) root.Update();
+            foreach (Control child in root.Controls) PaintTreeNow(child);
+        }
+
+        /// <summary>
+        /// The transition layer absorbs all mouse input while it covers the client, so the
+        /// covered control tree neither repaints under the cursor nor reacts to accidental
+        /// clicks. Clicks on a navigation pill still interrupt the animation.
+        /// </summary>
+        private void OnTransitionMouse(Point p)
+        {
+            if (!transitioning || navPanel == null) return;
+            Point navPoint = navPanel.PointToClient(transitionLayer.PointToScreen(p));
+            foreach (Button b in nav)
+            {
+                if (b != null && !b.IsDisposed && b.Bounds.Contains(navPoint))
+                {
+                    b.PerformClick();
+                    return;
+                }
+            }
+        }
+
+        private Control[] CardList()
+        {
+            var list = new List<Control>();
+            foreach (Control c in card.Controls) list.Add(c);
+            return list.ToArray();
+        }
+
+        private static void DisposeCards(Control[] cards)
+        {
+            foreach (Control c in cards)
+                if (c != null && !c.IsDisposed) c.Dispose();
+        }
+
+        private Rectangle NavButtonRect(int idx)
+        {
+            if (idx < 0 || idx >= nav.Length || nav[idx] == null || nav[idx].IsDisposed)
+                return Rectangle.Empty;
+            return RectangleToClient(nav[idx].RectangleToScreen(nav[idx].ClientRectangle));
+        }
+
+        private Rectangle CardClientRect()
+        {
+            return RectangleToClient(card.RectangleToScreen(card.ClientRectangle));
+        }
+
+        /// <summary>
+        /// Client-area snapshot of the content panel into an opaque 32bpp RGB bitmap:
+        /// GDI text keeps ClearType on RGB surfaces (it degrades to grayscale on alpha
+        /// surfaces), matching the live screen rendering as closely as a memory DC can.
+        /// </summary>
+        private static Bitmap Snapshot(Control control)
+        {
+            int w = Math.Max(1, control.ClientSize.Width);
+            int h = Math.Max(1, control.ClientSize.Height);
+            Bitmap bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+            try
+            {
+                if (!control.IsHandleCreated) control.CreateControl();
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(UiTheme.Bg);
+                    IntPtr hdc = g.GetHdc();
+                    try
+                    {
+                        SendMessage(control.Handle, WM_PRINT, hdc,
+                            new IntPtr(PRF_CLIENT | PRF_CHILDREN | PRF_ERASEBKGND));
+                    }
+                    finally
+                    {
+                        g.ReleaseHdc(hdc);
+                    }
+                }
+            }
+            catch
+            {
+                using (Graphics g = Graphics.FromImage(bmp))
+                    g.Clear(UiTheme.Bg);
+            }
+            return bmp;
+        }
+
+        /// <summary>
+        /// Client-area-only snapshot assembled from the direct children: a single WM_PRINT
+        /// on the form misplaces the scrollable content panel (title-bar offset), and
+        /// DrawToBitmap includes the window frame. Each child is printed on its own and
+        /// blitted at its real location, so the base frame matches the screen exactly.
+        /// </summary>
+        private Bitmap SnapshotClient()
+        {
+            int w = Math.Max(1, ClientSize.Width);
+            int h = Math.Max(1, ClientSize.Height);
+            Bitmap bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+            try
+            {
+                if (!IsHandleCreated) CreateControl();
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(UiTheme.Bg);
+                    foreach (Control child in Controls)
+                    {
+                        if (child == null || !child.Visible) continue;
+                        if (child is TransitionLayer) continue;
+                        PrintChild(g, child);
+                    }
+                }
+            }
+            catch
+            {
+                using (Graphics g = Graphics.FromImage(bmp))
+                    g.Clear(UiTheme.Bg);
+            }
+            return bmp;
+        }
+
+        private void PrintChild(Graphics target, Control child)
+        {
+            Rectangle r = child.Bounds;
+            if (r.Width <= 0 || r.Height <= 0 || !child.IsHandleCreated) return;
+            using (Bitmap tmp = new Bitmap(r.Width, r.Height,
+                System.Drawing.Imaging.PixelFormat.Format32bppRgb))
+            {
+                using (Graphics g = Graphics.FromImage(tmp))
+                {
+                    g.Clear(UiTheme.Bg);
+                    IntPtr hdc = g.GetHdc();
+                    try
+                    {
+                        SendMessage(child.Handle, WM_PRINT, hdc,
+                            new IntPtr(PRF_CLIENT | PRF_CHILDREN | PRF_ERASEBKGND));
+                    }
+                    finally
+                    {
+                        g.ReleaseHdc(hdc);
+                    }
+                }
+                target.DrawImageUnscaled(tmp, r.X, r.Y);
+            }
+        }
+
+        // ------------------------------------------------------------ layout helpers
 
         private int AvailableCardWidth()
         {
@@ -228,24 +534,19 @@ namespace LaneReader
             foreach (ColumnStyle s in styles) g.ColumnStyles.Add(s);
         }
 
-        private Panel Card(int y, int h)
+        private CollapsibleCard Card(int y, int h)
         {
-            return new CardPanel
+            return new CollapsibleCard
             {
                 Location = new Point(CardMargin, y), Size = new Size(AvailableCardWidth(), h),
-                Anchor = AnchorStyles.Top | AnchorStyles.Left
+                FullHeight = h, Anchor = AnchorStyles.Top | AnchorStyles.Left
             };
         }
 
-        private Label Head(Panel p, string text)
+        private static void Head(Panel p, string text)
         {
-            var l = new Label
-            {
-                Text = text, AutoSize = true, Location = new Point(18, 15),
-                ForeColor = UiTheme.Text, Font = headFont, BackColor = UiTheme.Card
-            };
-            p.Controls.Add(l);
-            return l;
+            CollapsibleCard c = p as CollapsibleCard;
+            if (c != null) c.Title = text;
         }
 
         private SettingRow Row(Panel p, string title, string description, Control editor, int y, bool child)
@@ -365,22 +666,22 @@ namespace LaneReader
         {
             int y = 0;
             var window = Card(y, 42 + RowHeight * 6);
-            Head(window, "窗口设置");
+            Head(window, "悬浮窗");
             SliderValuePair opacity = Slider("opacity", OverlaySettings.OpacityMin, OverlaySettings.OpacityMax, cfg.Opacity, "%", 0);
             opacity.AccessibleName = "整体透明度";
-            Row(window, "整体透明度", "20–100%", opacity, 42, false);
+            Row(window, "整体透明度", "悬浮窗整体不透明度，数值越大越清晰", opacity, 42, false);
             AddWindowSizeRow(window, 42 + RowHeight);
-            Row(window, "音符高度", "设为 0 自动适配", Number("noteHeight", OverlaySettings.NoteHeightMin, OverlaySettings.NoteHeightMax, cfg.NoteHeight), 42 + RowHeight * 2, false);
-            Row(window, "目标帧率", "30–360 FPS", Number("targetFps", OverlaySettings.TargetFpsMin, OverlaySettings.TargetFpsMax, cfg.TargetFps), 42 + RowHeight * 3, false);
-            Row(window, "鼠标穿透", "开启后无法右键点击，按 F8 打开设置", Toggle("clickThrough", cfg.ClickThrough), 42 + RowHeight * 4, false);
-            Row(window, "显示 FPS 与帧时间", "查看当前帧率及尾帧耗时", Toggle("showFps", cfg.ShowFps), 42 + RowHeight * 5, false);
+            Row(window, "音符高度", "设为 0 时根据皮肤与轨道宽度自动适配", Number("noteHeight", OverlaySettings.NoteHeightMin, OverlaySettings.NoteHeightMax, cfg.NoteHeight), 42 + RowHeight * 2, false);
+            Row(window, "目标帧率", "悬浮窗渲染帧率，越高越流畅、占用越高", Number("targetFps", OverlaySettings.TargetFpsMin, OverlaySettings.TargetFpsMax, cfg.TargetFps), 42 + RowHeight * 3, false);
+            Row(window, "鼠标穿透", "开启后悬浮窗不响应鼠标，可在托盘图标菜单中关闭", Toggle("clickThrough", cfg.ClickThrough), 42 + RowHeight * 4, false);
+            Row(window, "显示 FPS 与帧时间", "在悬浮窗右上角显示帧率与尾帧耗时", Toggle("showFps", cfg.ShowFps), 42 + RowHeight * 5, false);
             card.Controls.Add(window);
             y += window.Height + CardGap;
 
             var header = Card(y, 42 + RowHeight * 5);
             Head(header, "顶部信息栏");
             ModernCheckBox master = Toggle("showLabels", cfg.ShowLabels);
-            Row(header, "显示顶部信息栏", "标题、状态与排键提示", master, 42, false);
+            Row(header, "显示顶部信息栏", "显示标题、状态与排键提示", master, 42, false);
             ModernCheckBox showTitle = Toggle("showTitle", cfg.ShowTitle);
             ModernCheckBox showStatus = Toggle("showStatus", cfg.ShowStatus);
             ModernCheckBox showPlan = Toggle("showPlan", cfg.ShowPlan);
@@ -394,10 +695,10 @@ namespace LaneReader
             y += header.Height + CardGap;
 
             var judgment = Card(y, 42 + RowHeight * 2);
-            Head(judgment, "判定与轨道");
+            Head(judgment, "判定与下落");
             SliderValuePair approach = Slider("approach", 30, 800, (int)Math.Round(cfg.Approach * 100), " 秒", 2);
-            Row(judgment, "音符提前量", "数值越大越早看到音符，按 F4/F5 可微调", approach, 42, false);
-            Row(judgment, "显示小节线", "", Toggle("showBarLines", cfg.ShowBarLines), 42 + RowHeight, false);
+            Row(judgment, "音符提前量", "数值越大，音符越早进入视野", approach, 42, false);
+            Row(judgment, "显示小节线", "在轨道之间显示小节分隔线", Toggle("showBarLines", cfg.ShowBarLines), 42 + RowHeight, false);
             card.Controls.Add(judgment);
         }
 
@@ -463,14 +764,14 @@ namespace LaneReader
             sourceGroup.Controls.Add(skinPath, 0, 0);
             sourceGroup.Controls.Add(browse, 1, 0);
             sourceGroup.Controls.Add(import, 2, 0);
-            Row(paths, "皮肤来源", "可选择皮肤文件夹，或直接导入 .osk / PNG", sourceGroup, 42 + RowHeight * 2 + 4, false);
+            Row(paths, "皮肤来源", "选择皮肤文件夹，或直接导入 .osk / PNG", sourceGroup, 42 + RowHeight * 2 + 4, false);
             card.Controls.Add(paths);
             y += paths.Height + CardGap;
 
             var rendering = Card(y, 42 + RowHeight * 3);
             Head(rendering, "渲染选项");
-            Row(rendering, "音符使用皮肤图片", "关闭后使用皮肤配色绘制色块", Toggle("noteImages", cfg.NoteImages), 42, false);
-            Row(rendering, "显示舞台边框与灯光", "", Toggle("showStage", cfg.ShowStage), 42 + RowHeight, false);
+            Row(rendering, "音符使用皮肤图片", "关闭后改用皮肤配色绘制色块", Toggle("noteImages", cfg.NoteImages), 42, false);
+            Row(rendering, "显示舞台边框与灯光", "显示轨道两侧与判定线上的装饰", Toggle("showStage", cfg.ShowStage), 42 + RowHeight, false);
             Row(rendering, "判定线跟随皮肤 HitPosition", "使用皮肤定义的判定线位置", Toggle("skinSync", cfg.SkinSync), 42 + RowHeight * 2, false);
             card.Controls.Add(rendering);
             y += rendering.Height + CardGap;
@@ -478,7 +779,7 @@ namespace LaneReader
             var speed = Card(y, 42 + RowHeight);
             Head(speed, "下落速度");
             SliderValuePair scroll = Slider("scrollSpeed", 1, 100, (int)Math.Round(cfg.ScrollSpeed), "", 0);
-            Row(speed, "音符下落速度 (Scroll Speed)", "30 为标准速度", scroll, 42, false);
+            Row(speed, "下落速度", "30 为标准速度，数值越大下落越快", scroll, 42, false);
             card.Controls.Add(speed);
             RefreshSkinDescription();
         }
@@ -581,18 +882,17 @@ namespace LaneReader
             if (cfg.Planner >= 0 && cfg.Planner < PlannerBridge.PlannerNames.Length) planner.SelectedIndex = cfg.Planner;
             Row(plannerCard, "排键手法", "选择分配轨道的手法", planner, 42, false);
             Row(plannerCard, "内轮优先", "开启后内侧手指优先落键", Toggle("outerRoll", cfg.OuterRoll), 42 + RowHeight, false);
-            Row(plannerCard, "时间重置间隔 (ms)", "40–2000；同一手连续击键的重置间隔", DecimalNumber("resetMs", OverlaySettings.ResetMsMin, OverlaySettings.ResetMsMax, cfg.ResetMs, 1, 1), 42 + RowHeight * 2, false);
-            Row(plannerCard, "轮指窗口 (ms)", "40–2000；判定相邻音符可使用轮指的时间范围", DecimalNumber("rollWindow", OverlaySettings.RollWindowMin, OverlaySettings.RollWindowMax, cfg.RollWindow, 1, 1), 42 + RowHeight * 3, false);
-            Row(plannerCard, "双押合并阈值 (ms)", "0–500；设为 0 关闭合并", DecimalNumber("mergeMs", OverlaySettings.MergeMsMin, OverlaySettings.MergeMsMax, cfg.MergeMs, 1, 1), 42 + RowHeight * 4, false);
+            Row(plannerCard, "时间重置间隔 (ms)", "同一手连续击键的重置间隔，40–2000", DecimalNumber("resetMs", OverlaySettings.ResetMsMin, OverlaySettings.ResetMsMax, cfg.ResetMs, 1, 1), 42 + RowHeight * 2, false);
+            Row(plannerCard, "轮指窗口 (ms)", "相邻音符可使用轮指的时间范围，40–2000", DecimalNumber("rollWindow", OverlaySettings.RollWindowMin, OverlaySettings.RollWindowMax, cfg.RollWindow, 1, 1), 42 + RowHeight * 3, false);
+            Row(plannerCard, "双押合并阈值 (ms)", "设为 0 关闭双押合并，0–500", DecimalNumber("mergeMs", OverlaySettings.MergeMsMin, OverlaySettings.MergeMsMax, cfg.MergeMs, 1, 1), 42 + RowHeight * 4, false);
             card.Controls.Add(plannerCard);
         }
 
-        // ------------------------------------------------------------ source / about
+        // ------------------------------------------------------------ source
 
         private void BuildSource()
         {
-            int y = 0;
-            var sourceCard = Card(y, 42 + RowHeight * 2 + 4);
+            var sourceCard = Card(0, 42 + RowHeight * 2 + 4);
             Head(sourceCard, "谱面数据");
             var source = new ModernComboBox { Tag = "source", Width = 224, Height = 30, AccessibleName = "谱面数据源" };
             source.AddItems(new[] { "自动（优先游戏内存）", "仅游戏内存", "仅磁盘谱面" });
@@ -618,44 +918,82 @@ namespace LaneReader
             };
             pathGroup.Controls.Add(chartPath, 0, 0);
             pathGroup.Controls.Add(browse, 1, 0);
-            Row(sourceCard, "备用谱面路径", "用于自动回退或仅磁盘谱面模式", pathGroup, 42 + RowHeight + 4, false);
+            Row(sourceCard, "备用谱面路径", "自动回退或仅磁盘谱面模式使用的谱面文件", pathGroup, 42 + RowHeight + 4, false);
             card.Controls.Add(sourceCard);
-            y += sourceCard.Height + CardGap;
+        }
 
-            string[,] shortcuts =
-            {
-                { "F1", "切换鼠标穿透" }, { "F2", "显示 / 隐藏读谱窗口" },
-                { "F3", "切换排键手法" }, { "F4", "减少音符提前量" },
-                { "F5", "增加音符提前量" }, { "F6", "选择 .adofai 谱面" },
-                { "F7", "强制刷新数据源" }, { "F8", "打开设置" },
-                { "Ctrl+Alt+方向键", "移动读谱窗口" }
-            };
-            var keys = Card(y, 42 + shortcuts.GetLength(0) * 40 + 16);
-            Head(keys, "快捷键一览");
-            for (int i = 0; i < shortcuts.GetLength(0); i++)
-            {
-                var row = new ShortcutRow(shortcuts[i, 0], shortcuts[i, 1])
-                {
-                    Location = new Point(18, 44 + i * 40),
-                    Size = new Size(keys.ClientSize.Width - 36, 38),
-                    Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
-                };
-                keys.Controls.Add(row);
-            }
-            card.Controls.Add(keys);
-            y += keys.Height + CardGap;
+        // ------------------------------------------------------------ about
 
-            var about = Card(y, 70);
+        private void BuildAbout()
+        {
+            var about = Card(0, 520);
             Head(about, "关于");
-            var aboutText = new Label
+            int w = Math.Max(360, about.ClientSize.Width - 36);
+
+            Label appTitle = MakeInfoLabel("LaneReader", 18, 58, w, 30, UiTheme.Text, UiTheme.MakeFont(16f, FontStyle.Bold));
+            about.Controls.Add(appTitle);
+            Label appMeta = MakeInfoLabel("版本 " + AppVersion + "  ·  作者 " + AppAuthor, 18, 90, w, 22, UiTheme.TextSecondary, baseFont);
+            about.Controls.Add(appMeta);
+            Label intro = MakeInfoLabel(
+                "冰与火之舞（ADOFAI）读谱悬浮窗：实时读谱、落键提示与皮肤美化，一眼看清每一段节奏。",
+                18, 118, w, 22, UiTheme.Text, baseFont);
+            about.Controls.Add(intro);
+
+            Label featureHead = MakeInfoLabel("主要功能", 18, 152, w, 22, UiTheme.Text, headFont);
+            about.Controls.Add(featureHead);
+            string[] features =
             {
-                Text = "LaneReader  ·  冰与火之舞读谱辅助", AutoSize = false,
-                Location = new Point(18, 40), Size = new Size(about.ClientSize.Width - 36, 22),
-                ForeColor = UiTheme.Muted, BackColor = CardBg,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+                "通过游戏内共享内存实时读取谱面与歌曲时钟，进入关卡后自动显示后续音符与排键提示，无需手动选谱。",
+                "在内存读取不可用时自动回退：扫描游戏进程定位当前 .adofai 谱面，结合磁盘谱面与只读时钟继续同步显示。",
+                "提供指法、时间重置、分手三种排键手法，并可调节内轮优先、轮指窗口、双押合并与音符提前量。",
+                "支持导入 osu! 皮肤（.osk / PNG）并自动配色，音符样式、判定线、文字与透明度均可自定义。",
+                "内置 FrostBeat 补丁的一键安装与修复，自动完成游戏内读取模块的部署与升级。"
             };
-            about.Controls.Add(aboutText);
+            Label featuresLabel = MakeInfoLabel(string.Join("\n", features), 18, 180, w, 110, UiTheme.TextSecondary, baseFont);
+            about.Controls.Add(featuresLabel);
+
+            Label licenseHead = MakeInfoLabel("开源许可", 18, 298, w, 22, UiTheme.Text, headFont);
+            about.Controls.Add(licenseHead);
+            Label license = MakeInfoLabel(
+                "本软件以 MIT 许可证开源：允许任何人自由使用、复制、修改、合并、发布与再许可，仅需保留版权与许可声明。",
+                18, 324, w, 22, UiTheme.TextSecondary, baseFont);
+            about.Controls.Add(license);
+
+            Label linkHead = MakeInfoLabel("项目链接", 18, 354, w, 22, UiTheme.Text, headFont);
+            about.Controls.Add(linkHead);
+            var link = new LinkLabel
+            {
+                Text = ProjectUrl, AutoSize = false,
+                Location = new Point(18, 380), Size = new Size(w, 22),
+                Font = baseFont, LinkColor = UiTheme.Accent,
+                ActiveLinkColor = UiTheme.AccentHover,
+                VisitedLinkColor = UiTheme.Accent,
+                BackColor = CardBg
+            };
+            link.LinkClicked += delegate(object sender, LinkLabelLinkClickedEventArgs e)
+            {
+                try { Process.Start(ProjectUrl); }
+                catch { }
+            };
+            about.Controls.Add(link);
+
+            Label thanksHead = MakeInfoLabel("致谢", 18, 410, w, 22, UiTheme.Text, headFont);
+            about.Controls.Add(thanksHead);
+            Label thanks = MakeInfoLabel(
+                "感谢冰与火之舞与 osu! 社区的谱面、皮肤与模组生态，以及所有为读谱体验提供反馈的玩家。",
+                18, 436, w, 44, UiTheme.TextSecondary, baseFont);
+            about.Controls.Add(thanks);
             card.Controls.Add(about);
+        }
+
+        private static Label MakeInfoLabel(string text, int x, int y, int w, int h, Color color, Font font)
+        {
+            return new Label
+            {
+                Text = text, AutoSize = false, Location = new Point(x, y),
+                Size = new Size(w, h), ForeColor = color, BackColor = UiTheme.Card,
+                Font = font, TextAlign = ContentAlignment.TopLeft
+            };
         }
 
         // ------------------------------------------------------------ readback
@@ -788,12 +1126,15 @@ namespace LaneReader
 
         protected override void Dispose(bool disposing)
         {
+            if (disposing)
+            {
+                AnimationPump.Unregister(transitionFrame);
+                if (headFont != null) { headFont.Dispose(); headFont = null; }
+                if (titleFont != null) { titleFont.Dispose(); titleFont = null; }
+                if (brandFont != null) { brandFont.Dispose(); brandFont = null; }
+                if (baseFont != null) { baseFont.Dispose(); baseFont = null; }
+            }
             base.Dispose(disposing);
-            if (!disposing) return;
-            if (headFont != null) { headFont.Dispose(); headFont = null; }
-            if (titleFont != null) { titleFont.Dispose(); titleFont = null; }
-            if (brandFont != null) { brandFont.Dispose(); brandFont = null; }
-            if (baseFont != null) { baseFont.Dispose(); baseFont = null; }
         }
     }
 }

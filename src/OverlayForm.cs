@@ -29,8 +29,6 @@ namespace LaneReader
         private const int ULW_ALPHA = 2;
         private const int AC_SRC_ALPHA = 1;
         private const uint SRCCOPY = 0x00CC0020;
-        private const int WM_HOTKEY = 0x0312;
-        private const int MOD_ALT = 0x0001, MOD_CONTROL = 0x0002;
 
         [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; public POINT(int x, int y) { X = x; Y = y; } }
         [StructLayout(LayoutKind.Sequential)] private struct SIZE { public int W, H; public SIZE(int w, int h) { W = w; H = h; } }
@@ -68,8 +66,7 @@ namespace LaneReader
         [DllImport("gdi32.dll")] private static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
         [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hwnd, int index);
         [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hwnd, int index, int value);
-        [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr hwnd, int id, int mods, int vk);
-        [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hwnd, int id);
+        [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr hIcon);
         [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")] private static extern uint TimeBeginPeriod(uint period);
         [DllImport("winmm.dll", EntryPoint = "timeEndPeriod")] private static extern uint TimeEndPeriod(uint period);
         [DllImport("dwmapi.dll")] private static extern int DwmFlush();
@@ -82,9 +79,23 @@ namespace LaneReader
         private OverlaySettings cfg;
         private OsuSkin skin = new OsuSkin();
         private SettingsForm settingsForm;
+        private NotifyIcon trayIcon;
+        private Icon trayIconObject;
+        private IntPtr trayIconHandle;
+        private ToolStripMenuItem overlayClickThroughItem;
+        private ToolStripMenuItem trayClickThroughItem;
         private Rectangle bridgeBannerRect = Rectangle.Empty;
         private Point mouseDownPos;
         private bool mouseMoved;
+
+        // ---- tray restore fade + status/banner state fades (time based, frame-pump driven) ----
+        private long fadeStartQpc, fadeUntilQpc;
+        private long statusChangeQpc;
+        private string lastStatus = "";
+        private long bannerChangeQpc;
+        private bool bannerLastVisible;
+        private float bannerAlpha;
+        private const long FadeMs = 150;
 
         private int gamePid;
         private long lastFindMs;
@@ -207,14 +218,34 @@ namespace LaneReader
 
         private void BuildContextMenu()
         {
-            var menu = new ContextMenuStrip { BackColor = Color.FromArgb(27, 27, 36), ForeColor = Color.FromArgb(216, 216, 226), ShowImageMargin = false };
-            menu.Items.Add("设置… (F8)").Click += delegate { OpenSettings(); };
-            menu.Items.Add("鼠标穿透").Click += delegate { SetClickThrough(!cfg.ClickThrough); };
-            menu.Items.Add("显示/隐藏 (F2)").Click += delegate { Visible = !Visible; };
-            menu.Items.Add("安装/修复 FrostBeat 补丁").Click += delegate { RequestBridgeRepair(); };
+            var menu = new ContextMenuStrip
+            {
+                BackColor = Color.FromArgb(28, 28, 30),
+                ForeColor = Color.White,
+                ShowImageMargin = false,
+                Renderer = new DarkMenuRenderer()
+            };
+            var settingsItem = new ToolStripMenuItem("设置…");
+            settingsItem.Click += delegate { OpenSettings(); };
+            menu.Items.Add(settingsItem);
+            var chartItem = new ToolStripMenuItem("选择谱面…");
+            chartItem.Click += delegate { PickChart(); };
+            menu.Items.Add(chartItem);
+            overlayClickThroughItem = new ToolStripMenuItem("鼠标穿透");
+            overlayClickThroughItem.Click += delegate { SetClickThrough(!cfg.ClickThrough); };
+            menu.Items.Add(overlayClickThroughItem);
+            var hideItem = new ToolStripMenuItem("隐藏到托盘");
+            hideItem.Click += delegate { HideToTray(); };
+            menu.Items.Add(hideItem);
+            var repairItem = new ToolStripMenuItem("安装/修复 FrostBeat 补丁");
+            repairItem.Click += delegate { RequestBridgeRepair(); };
+            menu.Items.Add(repairItem);
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("退出").Click += delegate { Close(); };
+            var exitItem = new ToolStripMenuItem("退出");
+            exitItem.Click += delegate { Close(); };
+            menu.Items.Add(exitItem);
             ContextMenuStrip = menu;
+            UpdateClickThroughLabels();
         }
 
         private void ApplyProgramOverrides()
@@ -329,6 +360,7 @@ namespace LaneReader
             ApplyPlannerToLive();
             ReloadSkin();
             ApplyClickThrough();
+            UpdateClickThroughLabels();
             UpdateRefresh();
             staticDirty = true;
             RebuildCurrent();
@@ -374,7 +406,7 @@ namespace LaneReader
         }
 
         /// <summary>
-        /// Persist settings from a path that cannot show a dialog (hotkey, drag, closing).
+        /// Persist settings from a path that cannot show a dialog (drag, tray hide, closing).
         /// A failure here only degrades the status line.
         /// </summary>
         private void TrySaveSettings()
@@ -433,18 +465,7 @@ namespace LaneReader
             TimeBeginPeriod(1);
             ApplyClickThrough();
             UpdateRefresh();
-            RegisterHotKey(Handle, 1, 0, (int)Keys.F1);
-            RegisterHotKey(Handle, 2, 0, (int)Keys.F2);
-            RegisterHotKey(Handle, 3, 0, (int)Keys.F3);
-            RegisterHotKey(Handle, 4, 0, (int)Keys.F4);
-            RegisterHotKey(Handle, 5, 0, (int)Keys.F5);
-            RegisterHotKey(Handle, 6, 0, (int)Keys.F6);
-            RegisterHotKey(Handle, 7, 0, (int)Keys.F7);
-            RegisterHotKey(Handle, 8, 0, (int)Keys.F8);
-            RegisterHotKey(Handle, 10, MOD_CONTROL | MOD_ALT, (int)Keys.Up);
-            RegisterHotKey(Handle, 11, MOD_CONTROL | MOD_ALT, (int)Keys.Down);
-            RegisterHotKey(Handle, 12, MOD_CONTROL | MOD_ALT, (int)Keys.Left);
-            RegisterHotKey(Handle, 13, MOD_CONTROL | MOD_ALT, (int)Keys.Right);
+            CreateTrayIcon();
             StartFramePump();
             if ((cfg.Source == "disk") && (cfg.ChartPath.Length == 0 || !File.Exists(cfg.ChartPath))) PickChart();
         }
@@ -462,7 +483,7 @@ namespace LaneReader
                     cfg.Source = "disk";
                     LoadChart(dlg.FileName);
                 }
-                else status = "未选择谱面（按 F6 选择）";
+                else status = "未选择谱面（可在右键菜单中选择谱面）";
             }
             catch (Exception ex) { status = "选择谱面失败: " + ex.Message; }
         }
@@ -472,7 +493,7 @@ namespace LaneReader
             StopFramePump();
             bridgePatcher.Dispose();
             TimeEndPeriod(1);
-            for (int i = 1; i <= 13; i++) UnregisterHotKey(Handle, i);
+            DisposeTrayIcon();
             cfg.X = Left; cfg.Y = Top;
             TrySaveSettings();
             clock.Dispose();
@@ -480,6 +501,128 @@ namespace LaneReader
             skin.Dispose();
             DisposeCaches();
             base.OnFormClosing(e);
+        }
+
+        /// <summary>
+        /// The tray icon is the single home base of the window: it is always present while
+        /// the program runs, so a hidden overlay can always be brought back. The icon is a
+        /// 32x32 in-memory drawing (dark rounded base, tech-blue circuit trace, white
+        /// accent node) - no external asset file is required.
+        /// </summary>
+        private void CreateTrayIcon()
+        {
+            trayIcon = new NotifyIcon { Text = "LaneReader 读谱悬浮窗" };
+            using (Bitmap bmp = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.Clear(Color.Transparent);
+                    using (Brush baseBrush = new SolidBrush(Color.FromArgb(255, 18, 18, 18)))
+                        FillRoundRect(g, 2f, 2f, 28f, 28f, 7f, baseBrush);
+                    using (Pen blue = new Pen(Color.FromArgb(255, 10, 132, 255), 2.2f))
+                    {
+                        blue.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                        blue.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                        g.DrawLines(blue, new PointF[] {
+                            new PointF(8f, 23f), new PointF(13f, 23f),
+                            new PointF(13f, 13f), new PointF(18f, 13f),
+                            new PointF(18f, 18f)
+                        });
+                    }
+                    using (Pen white = new Pen(Color.FromArgb(255, 255, 255, 255), 2.2f))
+                    {
+                        white.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                        white.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                        g.DrawLine(white, 18f, 18f, 24f, 18f);
+                        g.DrawLine(white, 24f, 18f, 24f, 9f);
+                    }
+                    using (Brush node = new SolidBrush(Color.FromArgb(255, 255, 255, 255)))
+                        g.FillEllipse(node, 6.5f, 21.5f, 3f, 3f);
+                    using (Brush node = new SolidBrush(Color.FromArgb(255, 10, 132, 255)))
+                        g.FillEllipse(node, 22.5f, 7.5f, 3f, 3f);
+                }
+                trayIconHandle = bmp.GetHicon();
+                trayIconObject = Icon.FromHandle(trayIconHandle);
+            }
+            trayIcon.Icon = trayIconObject;
+
+            var trayMenu = new ContextMenuStrip
+            {
+                BackColor = Color.FromArgb(28, 28, 30),
+                ForeColor = Color.White,
+                ShowImageMargin = false,
+                Renderer = new DarkMenuRenderer()
+            };
+            var showItem = new ToolStripMenuItem("显示悬浮窗");
+            showItem.Click += delegate { ShowFromTray(); };
+            trayMenu.Items.Add(showItem);
+            var hideItem = new ToolStripMenuItem("隐藏到托盘");
+            hideItem.Click += delegate { HideToTray(); };
+            trayMenu.Items.Add(hideItem);
+            trayClickThroughItem = new ToolStripMenuItem("鼠标穿透");
+            trayClickThroughItem.Click += delegate { SetClickThrough(!cfg.ClickThrough); };
+            trayMenu.Items.Add(trayClickThroughItem);
+            trayMenu.Items.Add(new ToolStripSeparator());
+            var exitItem = new ToolStripMenuItem("退出程序");
+            exitItem.Click += delegate { Close(); };
+            trayMenu.Items.Add(exitItem);
+            trayIcon.ContextMenuStrip = trayMenu;
+
+            // Left click and double click both restore the window; right click opens the
+            // menu above.
+            trayIcon.MouseClick += delegate(object sender, MouseEventArgs args)
+            {
+                if (args.Button == MouseButtons.Left) ShowFromTray();
+            };
+            trayIcon.DoubleClick += delegate(object sender, EventArgs args) { ShowFromTray(); };
+            trayIcon.Visible = true;
+            UpdateClickThroughLabels();
+        }
+
+        private void DisposeTrayIcon()
+        {
+            if (trayIcon != null)
+            {
+                trayIcon.Visible = false;
+                trayIcon.ContextMenuStrip = null;
+                trayIcon.Icon = null;
+                trayIcon.Dispose();
+                trayIcon = null;
+            }
+            if (trayIconObject != null) { trayIconObject.Dispose(); trayIconObject = null; }
+            if (trayIconHandle != IntPtr.Zero) { DestroyIcon(trayIconHandle); trayIconHandle = IntPtr.Zero; }
+        }
+
+        /// <summary>Hide the window completely: no taskbar entry, no window, tray only.</summary>
+        private void HideToTray()
+        {
+            Hide();
+            status = "已隐藏到托盘：点击托盘图标可恢复悬浮窗";
+        }
+
+        /// <summary>Restore from the tray with a short fade so it never pops abruptly.</summary>
+        private void ShowFromTray()
+        {
+            if (!Visible) Show();
+            else BringToFront();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            TopMost = true;
+            BeginFadeIn();
+            Activate();
+        }
+
+        private void BeginFadeIn()
+        {
+            fadeStartQpc = Clock.Now;
+            fadeUntilQpc = fadeStartQpc + Clock.Frequency * FadeMs / 1000;
+        }
+
+        private void UpdateClickThroughLabels()
+        {
+            string text = cfg.ClickThrough ? "鼠标穿透：开" : "鼠标穿透：关";
+            if (overlayClickThroughItem != null) overlayClickThroughItem.Text = text;
+            if (trayClickThroughItem != null) trayClickThroughItem.Text = text;
         }
 
         private void StartFramePump()
@@ -631,50 +774,13 @@ namespace LaneReader
             fpsSepPen = null;
         }
 
-        protected override void WndProc(ref Message m)
-        {
-            if (m.Msg == WM_HOTKEY)
-            {
-                int id = m.WParam.ToInt32();
-                switch (id)
-                {
-                    case 1: SetClickThrough(!cfg.ClickThrough); break;
-                    case 2: Visible = !Visible; break;
-                    case 3:
-                        cfg.Planner = (cfg.Planner + 1) % 3;
-                        ApplyPlannerToLive();
-                        RebuildCurrent();
-                        status = "排键：" + PlannerBridge.PlannerNames[cfg.Planner];
-                        TrySaveSettings();
-                        break;
-                    case 4: cfg.Approach -= 0.25; if (cfg.Approach < 0.3) cfg.Approach = 0.3; status = "提前量 " + cfg.Approach.ToString("0.##") + "s"; TrySaveSettings(); break;
-                    case 5: cfg.Approach += 0.25; if (cfg.Approach > 8) cfg.Approach = 8; status = "提前量 " + cfg.Approach.ToString("0.##") + "s"; TrySaveSettings(); break;
-                    case 6: PickChart(); break;
-                    case 7:
-                        live.Reset();
-                        lastLiveReadQpc = 0;
-                        clock.Reset();
-                        lastScanMs = 0;
-                        if (!liveMode && cfg.ChartPath.Length > 0 && File.Exists(cfg.ChartPath)) LoadChart(cfg.ChartPath);
-                        status = "已强制刷新数据源";
-                        break;
-                    case 8: OpenSettings(); break;
-                    case 10: Top -= 10; ClampToScreen(); break;
-                    case 11: Top += 10; ClampToScreen(); break;
-                    case 12: Left -= 10; ClampToScreen(); break;
-                    case 13: Left += 10; ClampToScreen(); break;
-                }
-                return;
-            }
-            base.WndProc(ref m);
-        }
-
         private void SetClickThrough(bool on)
         {
             cfg.ClickThrough = on;
             ApplyClickThrough();
             TrySaveSettings();
             status = on ? "鼠标穿透：开" : "鼠标穿透：关";
+            UpdateClickThroughLabels();
         }
 
         /// <summary>
@@ -911,7 +1017,8 @@ namespace LaneReader
             }
             else
             {
-                Render(double.NaN, false, false, "LaneReader", "F6 选择 .adofai 谱面；开始游玩后自动同步");
+                Render(double.NaN, false, false, "LaneReader",
+                    "在右键菜单中选择 .adofai 谱面；开始游玩后自动同步");
             }
         }
 
@@ -1033,13 +1140,31 @@ namespace LaneReader
             long t0 = Environment.TickCount;
             int w = Width, h = Height;
             if (w < 20 || h < 20) return;
-            fastPump = Visible && showFrame && showNotes && !double.IsNaN(song);
+            long qpc = Clock.Now;
+            // The status line fades in over 150ms whenever the message changes.
+            float statusAlpha = 1f;
+            if (!string.Equals(status, lastStatus, StringComparison.Ordinal))
+            {
+                lastStatus = status;
+                statusChangeQpc = qpc;
+            }
+            if (statusChangeQpc > 0 && qpc - statusChangeQpc < Clock.Frequency * FadeMs / 1000)
+            {
+                double p = (qpc - statusChangeQpc) * 1000.0 / Clock.Frequency / FadeMs;
+                statusAlpha = Easing.EaseOutCubic((float)p);
+                if (statusAlpha <= 0.01f) statusAlpha = 0.01f;
+            }
+            bool fadingIn = fadeUntilQpc > 0;
+            bool bannerAnim = bridgePatcher.BannerVisible &&
+                qpc - bannerChangeQpc < Clock.Frequency * FadeMs / 1000;
+            bool fading = fadingIn || statusAlpha < 1f || bannerAnim;
+            fastPump = Visible && (fading ||
+                (showFrame && showNotes && !double.IsNaN(song)));
             EnsureSurfaces(w, h);
             bool justRebuilt = staticDirty;
             if (staticDirty) RebuildStaticLayer(w, h);
 
             // Frame cap: never present faster than the user's chosen target FPS.
-            long qpc = Clock.Now;
             if (!justRebuilt && qpc - lastPresentQpc < framePeriodQpc) return;
             UpdateFpsText(qpc);
             RecordMotion(qpc, song, showNotes);
@@ -1052,7 +1177,7 @@ namespace LaneReader
             long now = Environment.TickCount;
             for (int i = 0; i < 4; i++) if (now < keyFlashUntil[i]) { flashActive = true; break; }
             if (!Visible) return;
-            if (!justRebuilt && !moving && !flashActive && header == lastHeader && presented) return;
+            if (!justRebuilt && !moving && !flashActive && !fading && header == lastHeader && presented) return;
 
             if (!BitBlt(hMemDC, 0, 0, w, h, hStaticDC, 0, 0, SRCCOPY))
             {
@@ -1064,7 +1189,7 @@ namespace LaneReader
             // Reserve the FPS slot first: the header cache key depends on it, so the
             // title rectangle is laid out against the real slot width from the start.
             EnsureFpsSlot();
-            if (cfg.ShowLabels) DrawHeader(line1, line2);
+            if (cfg.ShowLabels) DrawHeader(line1, line2, statusAlpha);
             DrawPerformanceMonitor();
             if (showFrame && showNotes && !double.IsNaN(song)) DrawNotesFast(song);
             DrawBridgeBanner(w, h);
@@ -1073,7 +1198,23 @@ namespace LaneReader
             lastHeader = header;
             lastRenderedSong = song;
             presented = true;
-            Present(w, h, cfg.Opacity);
+            int alphaPct = cfg.Opacity;
+            if (fadeUntilQpc > 0 && fadeStartQpc > 0)
+            {
+                long nowQpc = Clock.Now;
+                if (nowQpc >= fadeUntilQpc)
+                {
+                    fadeUntilQpc = 0;
+                }
+                else
+                {
+                    double p = (double)(nowQpc - fadeStartQpc) / (double)(fadeUntilQpc - fadeStartQpc);
+                    if (p < 0.0) p = 0.0;
+                    if (p > 1.0) p = 1.0;
+                    alphaPct = Math.Max(1, (int)Math.Round(cfg.Opacity * Easing.EaseOutCubic((float)p)));
+                }
+            }
+            Present(w, h, alphaPct);
             long t2 = Environment.TickCount;
             drawMs += t1 - t0;
             presentMs += t2 - t1;
@@ -1208,12 +1349,12 @@ namespace LaneReader
             statusBrush = new SolidBrush(OverlaySettings.ParseHexColor(cfg.StatusColor, Color.FromArgb(208, 208, 220)));
             planBrush = new SolidBrush(OverlaySettings.ParseHexColor(cfg.PlanColor, Color.FromArgb(168, 168, 184)));
             keyLabelBrush = new SolidBrush(OverlaySettings.ParseHexColor(cfg.KeyLabelColor, Color.FromArgb(245, 245, 250)));
-            fpsBgBrush = new SolidBrush(Color.FromArgb(245, 8, 12, 22));
+            fpsBgBrush = new SolidBrush(Color.FromArgb(255, 28, 28, 30));
             // The bright tier is near-white so the number pops off the dark capsule; the tail
             // metrics sit at roughly half luminance so the eye can skip them at a glance.
-            fpsPrimaryBrush = new SolidBrush(Color.FromArgb(250, 252, 255));
-            fpsTailBrush = new SolidBrush(Color.FromArgb(150, 158, 178));
-            fpsSepPen = new Pen(Color.FromArgb(120, 60, 68, 90), 1f);
+            fpsPrimaryBrush = new SolidBrush(Color.FromArgb(255, 255, 255, 255));
+            fpsTailBrush = new SolidBrush(Color.FromArgb(255, 160, 160, 160));
+            fpsSepPen = new Pen(Color.FromArgb(90, 160, 160, 160), 1f);
             fpsPrimaryWidth = 0;
         }
 
@@ -1645,7 +1786,7 @@ namespace LaneReader
                 stripWidth, textBounds.Height, 4f, brush);
         }
 
-        private void DrawHeader(string line1, string line2)
+        private void DrawHeader(string line1, string line2, float statusAlpha)
         {
             if (!cfg.ShowLabels) return;
             int w = frameBmp.Width;
@@ -1655,6 +1796,7 @@ namespace LaneReader
             string statusText = cfg.ShowStatus ? HeaderDisplayText(line2, false) : "";
             string planText = cfg.ShowPlan && planSummary.Length > 0
                 ? HeaderDisplayText(planSummary, false) : "";
+            int statusAlphaByte = (int)Math.Round(Math.Max(0f, Math.Min(1f, statusAlpha)) * 255f);
             float titleY, statusY, planY, headerBottom;
             GetHeaderMetrics(out titleY, out statusY, out planY, out headerBottom);
             // Extreme user font sizes must not allocate a header bitmap taller than
@@ -1666,7 +1808,7 @@ namespace LaneReader
                 bitmapHeight.ToString(), titleY.ToString("R"), statusY.ToString("R"),
                 planY.ToString("R"), hdrFont.Height.ToString(), subFont.Height.ToString(),
                 hdrBrush.Color.ToArgb().ToString(), statusBrush.Color.ToArgb().ToString(),
-                planBrush.Color.ToArgb().ToString()
+                planBrush.Color.ToArgb().ToString(), statusAlphaByte.ToString()
             });
             if (headerBmp == null || headerVisualKey != key)
             {
@@ -1686,21 +1828,26 @@ namespace LaneReader
                         Trimming = StringTrimming.EllipsisCharacter,
                         FormatFlags = StringFormatFlags.NoWrap
                     })
-                    using (Brush backing = new SolidBrush(Color.FromArgb(178, 8, 12, 22)))
+                    using (Brush titleBacking = new SolidBrush(Color.FromArgb(205, 28, 28, 30)))
+                    using (Brush statusBacking = new SolidBrush(Color.FromArgb(
+                        (int)(205 * statusAlpha), 28, 28, 30)))
+                    using (Brush planBacking = new SolidBrush(Color.FromArgb(205, 28, 28, 30)))
+                    using (Brush statusTextBrush = new SolidBrush(Color.FromArgb(
+                        statusAlphaByte, statusBrush.Color.R, statusBrush.Color.G, statusBrush.Color.B)))
                     {
                         if (titleText.Length > 0)
                         {
-                            DrawHeaderBacking(g, titleText, hdrFont, titleBounds, backing);
+                            DrawHeaderBacking(g, titleText, hdrFont, titleBounds, titleBacking);
                             g.DrawString(titleText, hdrFont, hdrBrush, titleBounds, ellipsis);
                         }
                         if (statusText.Length > 0)
                         {
-                            DrawHeaderBacking(g, statusText, subFont, statusBounds, backing);
-                            g.DrawString(statusText, subFont, statusBrush, statusBounds, ellipsis);
+                            DrawHeaderBacking(g, statusText, subFont, statusBounds, statusBacking);
+                            g.DrawString(statusText, subFont, statusTextBrush, statusBounds, ellipsis);
                         }
                         if (planText.Length > 0)
                         {
-                            DrawHeaderBacking(g, planText, subFont, planBounds, backing);
+                            DrawHeaderBacking(g, planText, subFont, planBounds, planBacking);
                             g.DrawString(planText, subFont, planBrush, planBounds, ellipsis);
                         }
                     }
@@ -1717,7 +1864,22 @@ namespace LaneReader
         private void DrawBridgeBanner(int w, int h)
         {
             bridgeBannerRect = Rectangle.Empty;
+            if (bridgePatcher.BannerVisible != bannerLastVisible)
+            {
+                bannerLastVisible = bridgePatcher.BannerVisible;
+                bannerChangeQpc = Clock.Now;
+            }
             if (!bridgePatcher.BannerVisible || frameG == null) return;
+            bannerAlpha = 1f;
+            long sinceVisible = Clock.Now - bannerChangeQpc;
+            if (sinceVisible < Clock.Frequency * FadeMs / 1000)
+            {
+                bannerAlpha = Easing.EaseOutCubic((float)(sinceVisible * 1000.0 / Clock.Frequency / FadeMs));
+                if (bannerAlpha <= 0.01f) bannerAlpha = 0.01f;
+            }
+            int backA = (int)Math.Round(235 * bannerAlpha);
+            int pillA = (int)Math.Round(250 * bannerAlpha);
+            int textA = (int)Math.Round(255 * bannerAlpha);
             EnsureTextResources();
             float titleY, statusY, planY, headerBottom;
             GetHeaderMetrics(out titleY, out statusY, out planY, out headerBottom);
@@ -1746,15 +1908,16 @@ namespace LaneReader
                 sf.Trimming = StringTrimming.EllipsisCharacter;
                 sf.FormatFlags = StringFormatFlags.NoWrap;
                 sf.LineAlignment = StringAlignment.Center;
-                using (SolidBrush back = new SolidBrush(Color.FromArgb(235, 8, 12, 22)))
+                using (SolidBrush back = new SolidBrush(Color.FromArgb(backA, 28, 28, 30)))
                 {
                     FillRoundRect(frameG, rect.X, rect.Y, rect.Width, rect.Height, 6f, back);
                 }
-                frameG.DrawString(text, subFont, statusBrush, textRect, sf);
+                using (SolidBrush bannerTextBrush = new SolidBrush(Color.FromArgb(textA, 255, 255, 255)))
+                    frameG.DrawString(text, subFont, bannerTextBrush, textRect, sf);
                 if (pillRect.Width > 0)
                 {
-                    using (SolidBrush pill = new SolidBrush(Color.FromArgb(250, 224, 150, 72)))
-                    using (SolidBrush pillText = new SolidBrush(Color.FromArgb(255, 18, 14, 10)))
+                    using (SolidBrush pill = new SolidBrush(Color.FromArgb(pillA, 10, 132, 255)))
+                    using (SolidBrush pillText = new SolidBrush(Color.FromArgb(textA, 255, 255, 255)))
                     {
                         FillRoundRect(frameG, pillRect.X, pillRect.Y, pillRect.Width, pillRect.Height, 5f, pill);
                         frameG.DrawString(PillText, subFont, pillText,

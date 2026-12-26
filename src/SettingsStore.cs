@@ -69,9 +69,9 @@ namespace LaneReader
 
         public int HdrFontSize = 10;
         public int SubFontSize = 9;
-        public string HdrColor = "F0F0F5";
-        public string StatusColor = "D0D0DC";
-        public string PlanColor = "A8A8B8";
+        public string HdrColor = "FFFFFF";
+        public string StatusColor = "A0A0A0";
+        public string PlanColor = "A0A0A0";
         public bool ShowTitle = true;
         public bool ShowStatus = true;
         public bool ShowPlan = true;

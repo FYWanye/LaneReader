@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -23,7 +23,8 @@ internal static class LayoutTests
         Run("Numeric settings support editing and readback", NumericSettingsSupportEditingAndReadback);
         Run("Header master switch controls child switches", HeaderMasterControlsChildSwitches);
         Run("Data source options expose all three modes", DataSourceOptionsExposeAllModes);
-        Run("Shortcut card lists real global hotkeys", ShortcutCardListsRealHotkeys);
+        Run("About page contains required credits", AboutPageContainsRequiredCredits);
+        Run("No global hotkey hints remain in the settings UI", NoGlobalHotkeyHintsRemain);
         Run("Cancel keeps original settings and apply copies edits", CancelKeepsOriginalAndApplyCopiesEdits);
         Run("Defaults use the built-in blue-white skin", DefaultsUseBuiltInSkin);
         Run("Default notes use blue left hand and white right hand", DefaultNotesUseBlueWhiteHands);
@@ -107,7 +108,7 @@ internal static class LayoutTests
     private static List<Button> FindNavigation(SettingsForm form)
     {
         var buttons = new List<Button>();
-        string[] expected = { "外观", "皮肤", "排键", "数据源与关于" };
+        string[] expected = { "外观", "皮肤", "排键", "数据源", "关于" };
         foreach (string title in expected)
         {
             Button button = FindButton(form, title);
@@ -187,7 +188,7 @@ internal static class LayoutTests
         {
             Label title = FindTagged<Label>(form, "pageTitle");
             Assert(title != null, "page title must be a Label tagged pageTitle");
-            string[] expected = { "外观", "皮肤", "排键", "数据源与关于" };
+            string[] expected = { "外观", "皮肤", "排键", "数据源", "关于" };
             for (int i = 0; i < expected.Length; i++)
             {
                 ShowSettingsPage(form, i);
@@ -288,21 +289,41 @@ internal static class LayoutTests
         }
     }
 
-    private static void ShortcutCardListsRealHotkeys()
+    private static void AboutPageContainsRequiredCredits()
     {
         using (SettingsForm form = ShowSettingsForm(new OverlaySettings()))
         {
-            ShowSettingsPage(form, 3);
-            var rows = new List<Control>();
-            foreach (Control control in DescendantsAndSelf(form))
-                if (control.GetType().FullName == "LaneReader.ShortcutRow") rows.Add(control);
-            Assert(rows.Count >= 9, "shortcut card has only " + rows.Count + " rows");
+            ShowSettingsPage(form, 4);
             string allText = "";
-            foreach (Control row in rows)
-                foreach (Control control in DescendantsAndSelf(row)) allText += control.Text + "\n";
+            foreach (Control control in DescendantsAndSelf(form))
+                allText += control.Text + "\n";
+            string[] required =
+            {
+                "LaneReader", "v1.1.0", "FY_Wanye", "MIT",
+                "https://github.com/FYWanye/LaneReader", "致谢", "主要功能"
+            };
+            foreach (string needle in required)
+                Assert(allText.Contains(needle), "about page is missing \"" + needle + "\"");
+        }
+    }
+
+    private static void NoGlobalHotkeyHintsRemain()
+    {
+        using (SettingsForm form = ShowSettingsForm(new OverlaySettings()))
+        {
+            string allText = "";
+            for (int page = 0; page < 5; page++)
+            {
+                ShowSettingsPage(form, page);
+                foreach (Control control in DescendantsAndSelf(form))
+                    allText += control.Text + "\n";
+            }
             for (int i = 1; i <= 8; i++)
-                Assert(allText.Contains("F" + i), "shortcut card is missing F" + i);
-            Assert(allText.Contains("Ctrl+Alt+方向键"), "shortcut card is missing Ctrl+Alt+方向键");
+                Assert(!allText.Contains("F" + i + " "), "settings UI still hints at hotkey F" + i);
+            Assert(!allText.Contains("Ctrl+Alt"), "settings UI still hints at Ctrl+Alt arrows");
+            Assert(!allText.Contains("快捷键"), "settings UI still mentions hotkeys");
+            Assert(!allText.Contains("ShortcutRow"),
+                "settings UI still uses the shortcut row control");
         }
     }
 

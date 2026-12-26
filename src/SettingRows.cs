@@ -18,8 +18,9 @@ namespace LaneReader
         public SettingRow(string title, string description, bool indented)
         {
             child = indented;
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
+            SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
                 ControlStyles.ResizeRedraw, true);
+            DoubleBuffered = true;
             BackColor = UiTheme.Card;
             Margin = Padding.Empty;
             Padding = Padding.Empty;
@@ -101,60 +102,6 @@ namespace LaneReader
             base.OnPaint(e);
             using (Pen line = new Pen(UiTheme.Separator, 1f))
                 e.Graphics.DrawLine(line, child ? 40 : 18, Height - 1, Width - 18, Height - 1);
-        }
-    }
-
-    /// <summary>Compact key badge and function description used by the shortcut list.</summary>
-    public sealed class ShortcutRow : Panel
-    {
-        private readonly KeyBadge badge;
-        private readonly Label action;
-
-        public ShortcutRow(string key, string description)
-        {
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
-            BackColor = UiTheme.Card;
-            badge = new KeyBadge { Text = key, Size = new Size(key.Length > 8 ? 142 : 64, 26), Location = new Point(0, 5) };
-            action = new Label
-            {
-                Text = description, AutoSize = false, AutoEllipsis = true,
-                ForeColor = UiTheme.TextSecondary, BackColor = UiTheme.Card,
-                Font = UiTheme.MakeFont(9.5f, FontStyle.Regular),
-                TextAlign = ContentAlignment.MiddleLeft, Location = new Point(badge.Width + 18, 0)
-            };
-            Controls.Add(badge);
-            Controls.Add(action);
-        }
-
-        protected override void OnResize(EventArgs eventargs)
-        {
-            base.OnResize(eventargs);
-            if (action != null && badge != null)
-                action.Size = new Size(Math.Max(60, Width - badge.Width - 18), Height);
-        }
-    }
-
-    public sealed class KeyBadge : Control
-    {
-        public KeyBadge()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            Font = new Font("Consolas", 9f, FontStyle.Regular);
-            BackColor = UiTheme.Card;
-            ForeColor = UiTheme.TextSecondary;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(BackColor);
-            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-            UiTheme.FillRound(g, r, 4f, UiTheme.KeyBadge);
-            UiTheme.DrawRound(g, r, 4f, UiTheme.FieldBorder, 1f);
-            TextRenderer.DrawText(g, Text, Font, ClientRectangle, UiTheme.Text,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
     }
 

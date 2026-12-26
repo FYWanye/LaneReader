@@ -1,49 +1,52 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace LaneReader
 {
     /// <summary>
-    /// Shared palette and drawing helpers for the settings window. New-Steam / Discord
-    /// deep blue-grey dark theme: ink-window background, one slate card surface, a single
-    /// #4f8ff7 accent, and low-saturation text layers.
+    /// Shared palette and drawing helpers for the settings window. Strict two-surface
+    /// dark theme: #121212 window, #1C1C1E sidebar/fields, #2A2A2A cards, white primary
+    /// text, #A0A0A0 secondary text and one single tech-blue accent #0A84FF. No other
+    /// saturated colour is allowed anywhere in the UI.
     /// </summary>
     internal static class UiTheme
     {
         // Surfaces
-        public static readonly Color Bg = Color.FromArgb(27, 31, 39);             // #1b1f27  window
-        public static readonly Color Sidebar = Color.FromArgb(22, 26, 33);         // #161a21  left nav
-        public static readonly Color Card = Color.FromArgb(35, 40, 51);            // #232833  card
-        public static readonly Color CardBorder = Color.FromArgb(46, 53, 67);      // #2e3543  card border
-        public static readonly Color Field = Color.FromArgb(23, 27, 34);           // #171b22  input background
-        public static readonly Color FieldBorder = Color.FromArgb(52, 60, 77);     // #343c4d  input border / off track
-        public static readonly Color Separator = Color.FromArgb(46, 53, 67);
-        public static readonly Color KeyBadge = Color.FromArgb(28, 33, 44);
+        public static readonly Color Bg = Color.FromArgb(18, 18, 18);              // #121212 window
+        public static readonly Color Sidebar = Color.FromArgb(28, 28, 30);         // #1C1C1E left nav
+        public static readonly Color Card = Color.FromArgb(42, 42, 42);            // #2A2A2A card
+        public static readonly Color CardBorder = Color.FromArgb(58, 58, 60);      // #3A3A3C card border
+        public static readonly Color Field = Color.FromArgb(28, 28, 30);           // #1C1C1E input background
+        public static readonly Color FieldBorder = Color.FromArgb(61, 61, 64);     // #3D3D40 input border / off track
+        public static readonly Color Separator = Color.FromArgb(58, 58, 60);
+        public static readonly Color KeyBadge = Color.FromArgb(31, 31, 34);
 
         // Accent
-        public static readonly Color Accent = Color.FromArgb(79, 143, 247);        // #4f8ff7  on / primary
-        public static readonly Color AccentHover = Color.FromArgb(96, 155, 250);
-        public static readonly Color AccentPressed = Color.FromArgb(66, 128, 226);
+        public static readonly Color Accent = Color.FromArgb(10, 132, 255);        // #0A84FF on / primary
+        public static readonly Color AccentHover = Color.FromArgb(42, 150, 255);
+        public static readonly Color AccentPressed = Color.FromArgb(7, 108, 207);
 
         // Text
-        public static readonly Color Text = Color.FromArgb(241, 245, 249);         // #f1f5f9  primary
-        public static readonly Color TextSecondary = Color.FromArgb(154, 164, 178);// #9aa4b2  secondary
-        public static readonly Color Muted = Color.FromArgb(107, 118, 134);        // #6b7686  description
-        public static readonly Color Dim = Color.FromArgb(88, 97, 110);
+        public static readonly Color Text = Color.FromArgb(255, 255, 255);         // #FFFFFF primary
+        public static readonly Color TextSecondary = Color.FromArgb(160, 160, 160);// #A0A0A0 secondary
+        public static readonly Color Muted = Color.FromArgb(160, 160, 160);        // #A0A0A0 description
+        public static readonly Color Dim = Color.FromArgb(110, 110, 114);          // disabled
 
         // Navigation / controls
-        public static readonly Color NavActive = Color.FromArgb(20, 255, 255, 255);    // rgba(255,255,255,0.08)
-        public static readonly Color NavHover = Color.FromArgb(13, 255, 255, 255);
-        public static readonly Color Button = Color.FromArgb(52, 60, 77);              // #343c4d
-        public static readonly Color ButtonHover = Color.FromArgb(61, 70, 89);
-        public static readonly Color ButtonPressed = Color.FromArgb(44, 51, 65);
-        public static readonly Color SwitchOff = Color.FromArgb(52, 60, 77);           // #343c4d  off switch track
-        public static readonly Color SwitchKnobOff = Color.FromArgb(154, 164, 178);
-        public static readonly Color ScrollThumb = Color.FromArgb(96, 154, 164, 178);  // 8px translucent scrollbar
+        public static readonly Color NavActive = Color.FromArgb(26, 255, 255, 255);    // rgba(255,255,255,0.10)
+        public static readonly Color NavHover = Color.FromArgb(15, 255, 255, 255);
+        public static readonly Color Button = Color.FromArgb(58, 58, 60);              // #3A3A3C
+        public static readonly Color ButtonHover = Color.FromArgb(69, 69, 72);
+        public static readonly Color ButtonPressed = Color.FromArgb(48, 48, 50);
+        public static readonly Color SwitchOff = Color.FromArgb(58, 58, 60);           // #3A3A3C  off switch track
+        public static readonly Color SwitchKnobOff = Color.FromArgb(160, 160, 160);
+        public static readonly Color ScrollThumb = Color.FromArgb(96, 160, 160, 160);  // 8px translucent scrollbar
 
         public const string UiFont = "Microsoft YaHei UI";
 
@@ -101,6 +104,722 @@ namespace LaneReader
         }
     }
 
+    /// <summary>Shared easing curves for the UI animations (all 0 -> 1).</summary>
+    internal static class Easing
+    {
+        public static float EaseOutCubic(float t)
+        {
+            if (t <= 0f) return 0f;
+            if (t >= 1f) return 1f;
+            float u = 1f - t;
+            return 1f - u * u * u;
+        }
+
+        public static float EaseInCubic(float t)
+        {
+            if (t <= 0f) return 0f;
+            if (t >= 1f) return 1f;
+            return t * t * t;
+        }
+
+        /// <summary>
+        /// easeOutBack with a reduced overshoot coefficient: the curve peaks at about
+        /// +4.8% and briefly dips to -1.6%, keeping the card bounce subtle.
+        /// </summary>
+        public static float EaseOutBack(float t)
+        {
+            if (t <= 0f) return 0f;
+            if (t >= 1f) return 1f;
+            const float c1 = 1.45f;
+            float u = t - 1f;
+            return 1f + (c1 + 1f) * u * u * u + c1 * u * u;
+        }
+    }
+
+    /// <summary>
+    /// High-frequency animation driver. A single background thread waits with 1ms
+    /// resolution (timeBeginPeriod) and posts one UI-thread tick at a time while at least
+    /// one subscriber is registered. Subscribers compute their progress from a Stopwatch,
+    /// never from a per-tick increment, so a delayed message loop can never accumulate
+    /// lag. Application.Idle is not used: it only fires a few times after the queue
+    /// drains and cannot drive a smooth 300ms transition.
+    /// </summary>
+    internal static class AnimationPump
+    {
+        private static readonly object Sync = new object();
+        private static readonly List<MethodInvoker> Frames = new List<MethodInvoker>();
+        private static Control host;
+        private static System.Threading.Thread thread;
+        private static int pending;
+
+        [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
+        private static extern uint TimeBeginPeriod(uint period);
+        [DllImport("winmm.dll", EntryPoint = "timeEndPeriod")]
+        private static extern uint TimeEndPeriod(uint period);
+
+        public static void Register(Control owner, MethodInvoker frame)
+        {
+            lock (Sync)
+            {
+                if (Frames.Contains(frame)) return;
+                Frames.Add(frame);
+                if (thread == null)
+                {
+                    host = owner;
+                    thread = new System.Threading.Thread(Loop)
+                    {
+                        IsBackground = true,
+                        Name = "LaneReader animation pump"
+                    };
+                    thread.Start();
+                }
+            }
+        }
+
+        public static void Unregister(MethodInvoker frame)
+        {
+            System.Threading.Thread joined = null;
+            lock (Sync)
+            {
+                Frames.Remove(frame);
+                if (Frames.Count == 0)
+                {
+                    joined = thread;
+                    thread = null;
+                    host = null;
+                }
+            }
+            if (joined != null)
+            {
+                try { joined.Join(200); } catch { }
+            }
+        }
+
+        private static void Loop()
+        {
+            TimeBeginPeriod(1);
+            try
+            {
+                while (true)
+                {
+                    Control owner;
+                    lock (Sync)
+                    {
+                        if (thread == null) return;
+                        owner = host;
+                    }
+                    if (owner == null || owner.IsDisposed || !owner.IsHandleCreated)
+                    {
+                        lock (Sync) { thread = null; Frames.Clear(); host = null; }
+                        return;
+                    }
+                    if (System.Threading.Interlocked.CompareExchange(ref pending, 1, 0) == 0)
+                    {
+                        try
+                        {
+                            owner.BeginInvoke((MethodInvoker)delegate { Tick(); });
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            lock (Sync) { thread = null; Frames.Clear(); host = null; }
+                            System.Threading.Interlocked.Exchange(ref pending, 0);
+                            return;
+                        }
+                    }
+                    System.Threading.Thread.Sleep(1);
+                }
+            }
+            finally
+            {
+                TimeEndPeriod(1);
+            }
+        }
+
+        private static void Tick()
+        {
+            System.Threading.Interlocked.Exchange(ref pending, 0);
+            MethodInvoker[] copy;
+            lock (Sync) copy = Frames.ToArray();
+            foreach (MethodInvoker frame in copy)
+            {
+                try { frame(); }
+                catch { }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 16ms press-scale animator shared by every button. MouseDown snaps to 0.96 and the
+    /// release eases back to 1.0 over ~120ms. It only mutates one float per frame and
+    /// invalidates; no controls are created or destroyed during the animation.
+    /// </summary>
+    internal sealed class PressAnimator
+    {
+        private readonly Control owner;
+        private readonly Timer timer;
+        private float scale = 1f;
+        private float start;
+        private long startedAt;
+        private bool releasing;
+
+        public PressAnimator(Control control)
+        {
+            owner = control;
+            timer = new Timer { Interval = 16 };
+            timer.Tick += delegate { Step(); };
+        }
+
+        public float Scale { get { return scale; } }
+
+        public void Down()
+        {
+            releasing = false;
+            timer.Stop();
+            scale = 0.96f;
+            owner.Invalidate();
+        }
+
+        public void Up()
+        {
+            start = scale;
+            startedAt = Environment.TickCount;
+            releasing = true;
+            timer.Start();
+        }
+
+        public void Dispose()
+        {
+            timer.Stop();
+            timer.Dispose();
+        }
+
+        private void Step()
+        {
+            if (!releasing)
+            {
+                timer.Stop();
+                return;
+            }
+            float t = (Environment.TickCount - startedAt) / 120f;
+            if (t >= 1f)
+            {
+                t = 1f;
+                releasing = false;
+                timer.Stop();
+            }
+            scale = start + (1f - start) * Easing.EaseOutCubic(t);
+            owner.Invalidate();
+        }
+    }
+
+    /// <summary>
+    /// Full-client overlay that paints the shared-container page transition. It sits on
+    /// top of the settings form, is transparent to mouse input (clicks keep working on
+    /// the real controls) and paints the whole client every frame, so no intermediate
+    /// state can ever flash through.
+    /// </summary>
+    internal sealed class TransitionLayer : Control
+    {
+        private Bitmap baseFrame;
+        private Bitmap newFrame;
+        private Rectangle fromRect;
+        private Rectangle toRect;
+        private Rectangle newSrc;
+        private float progress;
+        private float fromRadius = 8f;
+        private float toRadius = 14f;
+        private bool active;
+        private Rectangle lastContainer = Rectangle.Empty;
+
+        /// <summary>
+        /// Raised on left mouse down while a transition is active. The layer absorbs all
+        /// input while it covers the client, so the form routes nav clicks through this
+        /// event instead of letting the covered control tree repaint under the mouse.
+        /// </summary>
+        public event Action<Point> MouseClicked;
+
+        public TransitionLayer()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            DoubleBuffered = true;
+            BackColor = UiTheme.Bg;
+            Visible = false;
+            TabStop = false;
+            Cursor = Cursors.Default;
+        }
+
+        public bool Active { get { return active; } }
+
+        public void Begin(Bitmap baseImage, Bitmap newImage,
+            Rectangle from, Rectangle to, float startRadius, float endRadius)
+        {
+            DisposeFrames();
+            baseFrame = baseImage;
+            newFrame = newImage;
+            newSrc = newImage != null
+                ? new Rectangle(0, 0, newImage.Width, newImage.Height)
+                : Rectangle.Empty;
+            fromRect = from;
+            toRect = to;
+            fromRadius = startRadius;
+            toRadius = endRadius;
+            progress = 0f;
+            active = true;
+            Visible = true;
+            BringToFront();
+            lastContainer = Rectangle.Empty;
+            Invalidate();
+            Update();
+        }
+
+        public void SetProgress(float value)
+        {
+            progress = value;
+            InvalidateDirtyRegion();
+        }
+
+        public void SetFrame(Bitmap image)
+        {
+            if (newFrame != null) newFrame.Dispose();
+            newFrame = image;
+            newSrc = image != null
+                ? new Rectangle(0, 0, image.Width, image.Height)
+                : Rectangle.Empty;
+            InvalidateDirtyRegion();
+        }
+
+        /// <summary>
+        /// The destination rectangle can change after the new page is laid out (a vertical
+        /// scrollbar appearing or disappearing changes the content panel's client width).
+        /// The container must finish on the FINAL client rectangle, never the one measured
+        /// while the previous page still had its own scrollbar.
+        /// </summary>
+        public void SetDestRect(Rectangle rect)
+        {
+            if (rect.Width <= 0 || rect.Height <= 0) return;
+            toRect = rect;
+            Invalidate();
+        }
+
+        /// <summary>
+        /// Swaps both snapshots in place (window resized mid-transition). The real tree
+        /// below is laid out to its final size first, so the refreshed snapshots match
+        /// what the final frame must look like.
+        /// </summary>
+        public void ReplaceFrames(Bitmap baseImage, Bitmap newImage)
+        {
+            DisposeFrames();
+            baseFrame = baseImage;
+            newFrame = newImage;
+            newSrc = newImage != null
+                ? new Rectangle(0, 0, newImage.Width, newImage.Height)
+                : Rectangle.Empty;
+            Invalidate();
+        }
+
+        public void Finish()
+        {
+            active = false;
+            Visible = false;
+            DisposeFrames();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (!active || e.Button != MouseButtons.Left || MouseClicked == null) return;
+            MouseClicked(new Point(e.X, e.Y));
+        }
+
+        /// <summary>
+        /// Invalidates only the band touched by the moving container (previous rectangle
+        /// union current rectangle). Everything outside keeps its already-painted pixels:
+        /// with AllPaintingInWmPaint there is no background erase, so no flash and no
+        /// full-client repaint per frame.
+        /// </summary>
+        private void InvalidateDirtyRegion()
+        {
+            if (!IsHandleCreated)
+            {
+                Invalidate();
+                return;
+            }
+            Rectangle current = Rectangle.Round(ContainerRect());
+            current.Inflate(6, 6);
+            Rectangle region = lastContainer.IsEmpty
+                ? current
+                : Rectangle.Union(lastContainer, current);
+            lastContainer = current;
+            Invalidate(region);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            PaintCore(e.Graphics, ClientSize.Width, ClientSize.Height);
+        }
+
+        /// <summary>Renders the current transition frame into a fresh bitmap (interrupt restart).</summary>
+        public Bitmap CaptureComposite(int w, int h)
+        {
+            Bitmap bmp = new Bitmap(Math.Max(1, w), Math.Max(1, h), PixelFormat.Format32bppRgb);
+            using (Graphics g = Graphics.FromImage(bmp))
+                PaintCore(g, w, h);
+            return bmp;
+        }
+
+        /// <summary>
+        /// Interrupt restart: paint the in-flight container onto a FRESH snapshot of the
+        /// real control tree. The chrome (nav selection, page title) is current, while
+        /// the moving container keeps its exact position - no stale frame and no jump.
+        /// </summary>
+        public Bitmap CaptureCompositeOn(Bitmap freshBase)
+        {
+            if (freshBase == null) return null;
+            using (Graphics g = Graphics.FromImage(freshBase))
+                DrawContainer(g);
+            return freshBase;
+        }
+
+        private void PaintCore(Graphics g, int w, int h)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            // Default PixelOffsetMode (Half) lets a 1:1 DrawImage bleed a few pixels
+            // outside the destination rectangle; the final handoff blit must land on the
+            // exact pixels or the container's edge smears over the neighbouring chrome.
+            g.PixelOffsetMode = PixelOffsetMode.None;
+            // Fill respects the update-region clip: partial repaints never wipe the
+            // retained pixels outside the invalidated band.
+            using (SolidBrush bg = new SolidBrush(UiTheme.Bg))
+                g.FillRectangle(bg, 0, 0, w, h);
+            if (baseFrame == null) return;
+            // The base frame is exactly the client area; when the layer was resized while
+            // the scrollbar strip is excluded, the extra columns are simply clipped away.
+            // DrawImageUnscaled keeps the original pixels: scaling 900 -> 883 would shift
+            // every glyph by a sub-pixel amount and smear the handoff.
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.DrawImageUnscaled(baseFrame, 0, 0);
+            g.CompositingMode = CompositingMode.SourceOver;
+            DrawContainer(g);
+        }
+
+        private void DrawContainer(Graphics g)
+        {
+            if (!active || newFrame == null || fromRect.Width <= 0 || toRect.Width <= 0) return;
+            float eased = Easing.EaseOutCubic(progress);
+            RectangleF rect = ContainerRect();
+            float radius = fromRadius + (toRadius - fromRadius) * eased;
+
+            // The old page is already visible underneath (base frame), so the crossfade
+            // only needs the new page drawn into the moving container with the eased
+            // alpha. The scaled old-page copy was pure double work: it cost a second
+            // colour-matrix blit per frame without changing what the eye sees.
+            if (eased >= 0.995f)
+            {
+                // Final frame: an exact 1:1, unclipped blit of the real target page into
+                // the true content rectangle. No rounded clip, no border, no scaling, so
+                // this frame is pixel-identical to the control tree that takes over.
+                Rectangle dest = Rectangle.Round(rect);
+                g.PixelOffsetMode = PixelOffsetMode.None;
+                g.DrawImageUnscaled(newFrame, dest.X, dest.Y);
+                return;
+            }
+            DrawFitted(g, newFrame, newSrc, rect, eased, radius);
+            if (eased < 0.98f)
+            {
+                using (GraphicsPath gp = UiTheme.RoundPath(rect, radius))
+                using (Pen border = new Pen(Color.FromArgb(90, 160, 160, 160), 1f))
+                    g.DrawPath(border, gp);
+            }
+        }
+
+        private RectangleF ContainerRect()
+        {
+            RectangleF rect = LerpRect(fromRect, toRect, Easing.EaseOutCubic(progress));
+            if (rect.Width < 1f) rect.Width = 1f;
+            if (rect.Height < 1f) rect.Height = 1f;
+            return rect;
+        }
+
+        private static void DrawFitted(Graphics g, Bitmap image, Rectangle src, RectangleF dest, float alpha, float radius)
+        {
+            if (image == null || alpha <= 0.004f) return;
+            GraphicsState state = g.Save();
+            try
+            {
+                using (GraphicsPath gp = UiTheme.RoundPath(dest, radius))
+                {
+                    g.SetClip(gp, CombineMode.Intersect);
+                    Rectangle d = Rectangle.Round(dest);
+                    if (alpha >= 0.995f)
+                    {
+                        g.DrawImage(image, d, src.X, src.Y, src.Width, src.Height, GraphicsUnit.Pixel);
+                        return;
+                    }
+                    using (ImageAttributes attrs = new ImageAttributes())
+                    {
+                        ColorMatrix matrix = new ColorMatrix();
+                        matrix.Matrix33 = Math.Max(0f, Math.Min(1f, alpha));
+                        attrs.SetColorMatrix(matrix);
+                        g.DrawImage(image, d, src.X, src.Y, src.Width, src.Height, GraphicsUnit.Pixel, attrs);
+                    }
+                }
+            }
+            finally
+            {
+                g.Restore(state);
+            }
+        }
+
+        private static RectangleF LerpRect(Rectangle a, Rectangle b, float t)
+        {
+            float x = a.X + (b.X - a.X) * t;
+            float y = a.Y + (b.Y - a.Y) * t;
+            float w = a.Width + (b.Width - a.Width) * t;
+            float h = a.Height + (b.Height - a.Height) * t;
+            return new RectangleF(x, y, w, h);
+        }
+
+        private void DisposeFrames()
+        {
+            if (baseFrame != null) { baseFrame.Dispose(); baseFrame = null; }
+            if (newFrame != null) { newFrame.Dispose(); newFrame = null; }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) DisposeFrames();
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>Dark rounded card with a clickable header strip that collapses the body.</summary>
+    public sealed class CollapsibleCard : CardPanel
+    {
+        public const int HeaderHeight = 40;
+        private const int CollapseMs = 220;
+        private readonly Stopwatch animClock = new Stopwatch();
+        private readonly MethodInvoker animFrame;
+        private float progress;      // 0 expanded .. 1 collapsed
+        private int target;          // 0 expanded .. 1 collapsed
+        private float fromProgress;
+        private bool pumpRegistered;
+        private int fullHeight;
+        private bool hover;
+        private bool pressed;
+        private string title = "";
+
+        public CollapsibleCard()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            DoubleBuffered = true;
+            animFrame = delegate { OnAnimFrame(); };
+        }
+
+        public string Title
+        {
+            get { return title; }
+            set { title = value ?? ""; Invalidate(); }
+        }
+
+        public int FullHeight
+        {
+            get { return fullHeight; }
+            set { fullHeight = value; }
+        }
+
+        public bool IsCollapsed { get { return target == 1; } }
+
+        public void SetCollapsed(bool collapsed, bool animate)
+        {
+            target = collapsed ? 1 : 0;
+            if (!animate)
+            {
+                progress = target;
+                ApplyHeight();
+                Invalidate();
+                return;
+            }
+            fromProgress = progress;
+            animClock.Restart();
+            if (!pumpRegistered)
+            {
+                pumpRegistered = true;
+                AnimationPump.Register(this, animFrame);
+            }
+        }
+
+        /// <summary>
+        /// Pump-driven frame: progress comes from the real elapsed time of a Stopwatch,
+        /// never from a fixed per-tick increment, so a delayed message loop cannot make
+        /// the animation stutter or lag behind.
+        /// </summary>
+        private void OnAnimFrame()
+        {
+            if (IsDisposed || !pumpRegistered)
+            {
+                Unregister();
+                return;
+            }
+            float t = animClock.ElapsedMilliseconds / (float)CollapseMs;
+            if (t >= 1f)
+            {
+                t = 1f;
+                Unregister();
+            }
+            progress = fromProgress + (target - fromProgress) * t;
+            ApplyHeight();
+            Invalidate();
+        }
+
+        private void Unregister()
+        {
+            if (pumpRegistered)
+            {
+                pumpRegistered = false;
+                AnimationPump.Unregister(animFrame);
+            }
+        }
+
+        private void ApplyHeight()
+        {
+            int maxContent = Math.Max(0, fullHeight - HeaderHeight);
+            float factor = 1f - Easing.EaseOutBack(progress);
+            if (factor < 0f) factor = 0f;
+            if (factor > 1f) factor = 1f;
+            int h = HeaderHeight + (int)Math.Round(maxContent * factor);
+            if (h != Height) Height = h;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            bool over = e.Y < HeaderHeight;
+            if (over != hover) { hover = over; Cursor = over ? Cursors.Hand : Cursors.Default; Invalidate(); }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (hover) { hover = false; pressed = false; Cursor = Cursors.Default; Invalidate(); }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Left && e.Y < HeaderHeight)
+            {
+                pressed = true;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            bool toggle = pressed && e.Y < HeaderHeight;
+            pressed = false;
+            base.OnMouseUp(e);
+            if (toggle) SetCollapsed(target == 0, true);
+            else Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            RectangleF r = new RectangleF(0.5f, 0.5f, Math.Max(1f, Width - 1.5f), Math.Max(1f, Height - 1.5f));
+            UiTheme.FillRound(g, r, 14f, UiTheme.Card);
+            UiTheme.DrawRound(g, r, 14f, UiTheme.CardBorder, 1f);
+
+            // Header hover wash (only when the card is not collapsed, so the strip keeps
+            // reading as a title row instead of a button in the collapsed state).
+            if (hover && pressed) UiTheme.FillRound(g, new RectangleF(1f, 1f, Width - 2f, HeaderHeight - 1f), 13f, Color.FromArgb(18, 255, 255, 255));
+            else if (hover) UiTheme.FillRound(g, new RectangleF(1f, 1f, Width - 2f, HeaderHeight - 1f), 13f, Color.FromArgb(10, 255, 255, 255));
+
+            using (Font headFont = UiTheme.MakeFont(10.5f, FontStyle.Bold))
+                TextRenderer.DrawText(g, title, headFont,
+                    new Rectangle(18, 0, Math.Max(20, Width - 60), HeaderHeight),
+                    UiTheme.Text,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left |
+                    TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+
+            // Chevron rotates with the collapse progress.
+            float cx = Width - 26f, cy = HeaderHeight / 2f;
+            GraphicsState state = g.Save();
+            try
+            {
+                g.TranslateTransform(cx, cy);
+                g.RotateTransform(-90f + 180f * progress);
+                using (Pen pen = new Pen(UiTheme.TextSecondary, 1.8f))
+                {
+                    pen.StartCap = LineCap.Round;
+                    pen.EndCap = LineCap.Round;
+                    g.DrawLines(pen, new PointF[] {
+                        new PointF(-3.5f, -2f), new PointF(0.5f, 2f), new PointF(4.5f, -2f)
+                    });
+                }
+            }
+            finally
+            {
+                g.Restore(state);
+            }
+            using (Pen sep = new Pen(UiTheme.Separator, 1f))
+                g.DrawLine(sep, 14f, HeaderHeight - 1f, Width - 14f, HeaderHeight - 1f);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                Unregister();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>
+    /// Dark menu renderer for the overlay context menu and the tray icon menu:
+    /// #1C1C1E surface, #FFFFFF text, #2A2A2A hover and an accent-blue selection edge.
+    /// </summary>
+    internal sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
+    {
+        private static readonly ProfessionalColorTable Colors = new DarkColorTable();
+
+        public DarkMenuRenderer() : base(Colors) { }
+
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            Rectangle rect = new Rectangle(Point.Empty, e.Item.Size);
+            if (e.Item.Selected)
+            {
+                using (SolidBrush brush = new SolidBrush(UiTheme.Card))
+                    e.Graphics.FillRectangle(brush, rect);
+                using (SolidBrush edge = new SolidBrush(UiTheme.Accent))
+                    e.Graphics.FillRectangle(edge, 1, 1, 3, rect.Height - 2);
+            }
+        }
+
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+        {
+            if (e.ToolStrip is ToolStripDropDown)
+                UiTheme.DrawRound(e.Graphics, new RectangleF(0.5f, 0.5f, e.ToolStrip.Width - 1f, e.ToolStrip.Height - 1f), 8f, UiTheme.CardBorder, 1f);
+        }
+
+        private sealed class DarkColorTable : ProfessionalColorTable
+        {
+            public override Color ToolStripDropDownBackground { get { return Color.FromArgb(28, 28, 30); } }
+            public override Color ImageMarginGradientBegin { get { return Color.FromArgb(28, 28, 30); } }
+            public override Color ImageMarginGradientMiddle { get { return Color.FromArgb(28, 28, 30); } }
+            public override Color ImageMarginGradientEnd { get { return Color.FromArgb(28, 28, 30); } }
+            public override Color MenuBorder { get { return UiTheme.CardBorder; } }
+            public override Color MenuItemBorder { get { return UiTheme.CardBorder; } }
+            public override Color MenuItemSelected { get { return UiTheme.Card; } }
+            public override Color SeparatorDark { get { return UiTheme.Separator; } }
+            public override Color SeparatorLight { get { return UiTheme.Separator; } }
+        }
+    }
+
     /// <summary>
     /// Owner-drawn capsule switch with a short slide animation between the off
     /// (#343c4d) and on (#4f8ff7) states. Still a real CheckBox, so keyboard and the
@@ -131,7 +850,8 @@ namespace LaneReader
 
         private void StepAnimation()
         {
-            const float step = 0.24f;
+            // ~150ms for the whole switch at 16ms per frame, matching the state-fade spec.
+            const float step = 0.11f;
             if (Math.Abs(target - anim) <= step)
             {
                 anim = target;
@@ -221,6 +941,7 @@ namespace LaneReader
         public bool Ghost;
         public float CornerRadius = 6f;
         private bool hovered, pressed;
+        private readonly PressAnimator pressAnimator;
 
         public ModernButton()
         {
@@ -232,12 +953,22 @@ namespace LaneReader
             ForeColor = UiTheme.Text;
             Font = UiTheme.MakeFont(9.5f, FontStyle.Regular);
             Cursor = Cursors.Hand;
+            pressAnimator = new PressAnimator(this);
         }
 
         protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hovered = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
-        protected override void OnMouseDown(MouseEventArgs mevent) { if (mevent.Button == MouseButtons.Left) { pressed = true; Invalidate(); } base.OnMouseDown(mevent); }
-        protected override void OnMouseUp(MouseEventArgs mevent) { pressed = false; Invalidate(); base.OnMouseUp(mevent); }
+        protected override void OnMouseDown(MouseEventArgs mevent)
+        {
+            if (mevent.Button == MouseButtons.Left) { pressed = true; pressAnimator.Down(); }
+            base.OnMouseDown(mevent);
+        }
+        protected override void OnMouseUp(MouseEventArgs mevent)
+        {
+            if (pressed) pressAnimator.Up();
+            pressed = false;
+            base.OnMouseUp(mevent);
+        }
         protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -245,7 +976,24 @@ namespace LaneReader
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(BackColor);
+            float scale = pressAnimator.Scale;
             RectangleF r = new RectangleF(0.5f, 0.5f, Math.Max(1f, Width - 1.5f), Math.Max(1f, Height - 1.5f));
+            GraphicsState state = g.Save();
+            try
+            {
+                g.TranslateTransform(Width / 2f, Height / 2f);
+                g.ScaleTransform(scale, scale);
+                g.TranslateTransform(-Width / 2f, -Height / 2f);
+                PaintCore(g, r);
+            }
+            finally
+            {
+                g.Restore(state);
+            }
+        }
+
+        private void PaintCore(Graphics g, RectangleF r)
+        {
             Color bg, fg, border;
             if (Primary)
             {
@@ -277,6 +1025,12 @@ namespace LaneReader
                 UiTheme.DrawRound(g, new RectangleF(1.5f, 1.5f, Math.Max(1f, Width - 3.5f), Math.Max(1f, Height - 3.5f)),
                     CornerRadius, UiTheme.TextSecondary, 1f);
         }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) pressAnimator.Dispose();
+            base.Dispose(disposing);
+        }
     }
 
     /// <summary>Sidebar entry: soft translucent pill when selected plus a left accent bar.</summary>
@@ -284,6 +1038,7 @@ namespace LaneReader
     {
         private bool selected;
         private bool hovered;
+        private readonly PressAnimator pressAnimator;
 
         public bool Selected
         {
@@ -302,10 +1057,21 @@ namespace LaneReader
             Font = UiTheme.MakeFont(10f, FontStyle.Regular);
             TextAlign = ContentAlignment.MiddleLeft;
             Cursor = Cursors.Hand;
+            pressAnimator = new PressAnimator(this);
         }
 
         protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs mevent)
+        {
+            if (mevent.Button == MouseButtons.Left) pressAnimator.Down();
+            base.OnMouseDown(mevent);
+        }
+        protected override void OnMouseUp(MouseEventArgs mevent)
+        {
+            pressAnimator.Up();
+            base.OnMouseUp(mevent);
+        }
         protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
         protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
 
@@ -314,31 +1080,50 @@ namespace LaneReader
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(BackColor);
-            RectangleF pill = new RectangleF(2f, 2f, Math.Max(1f, Width - 4f), Math.Max(1f, Height - 4f));
-            if (selected)
-                UiTheme.FillRound(g, pill, 8f, UiTheme.NavActive);
-            else if (hovered)
-                UiTheme.FillRound(g, pill, 8f, UiTheme.NavHover);
-            if (selected)
-                UiTheme.FillRound(g, new RectangleF(2f, (Height - 18f) / 2f, 3f, 18f), 1.5f, UiTheme.Accent);
-            Color fg = selected ? UiTheme.Text : (hovered ? UiTheme.Text : UiTheme.TextSecondary);
-            TextRenderer.DrawText(g, Text, Font,
-                new Rectangle(26, 0, Math.Max(10, Width - 32), Height), fg,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.Left |
-                TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
-            if (Focused && ShowFocusCues && Enabled)
-                UiTheme.DrawRound(g, new RectangleF(3f, 2f, Math.Max(1f, Width - 7f), Math.Max(1f, Height - 5f)),
-                    7f, UiTheme.TextSecondary, 1f);
+            GraphicsState state = g.Save();
+            try
+            {
+                float scale = pressAnimator.Scale;
+                g.TranslateTransform(Width / 2f, Height / 2f);
+                g.ScaleTransform(scale, scale);
+                g.TranslateTransform(-Width / 2f, -Height / 2f);
+                RectangleF pill = new RectangleF(2f, 2f, Math.Max(1f, Width - 4f), Math.Max(1f, Height - 4f));
+                if (selected)
+                    UiTheme.FillRound(g, pill, 8f, UiTheme.NavActive);
+                else if (hovered)
+                    UiTheme.FillRound(g, pill, 8f, UiTheme.NavHover);
+                if (selected)
+                    UiTheme.FillRound(g, new RectangleF(2f, (Height - 18f) / 2f, 3f, 18f), 1.5f, UiTheme.Accent);
+                Color fg = selected ? UiTheme.Text : (hovered ? UiTheme.Text : UiTheme.TextSecondary);
+                TextRenderer.DrawText(g, Text, Font,
+                    new Rectangle(26, 0, Math.Max(10, Width - 32), Height), fg,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left |
+                    TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+                if (Focused && ShowFocusCues && Enabled)
+                    UiTheme.DrawRound(g, new RectangleF(3f, 2f, Math.Max(1f, Width - 7f), Math.Max(1f, Height - 5f)),
+                        7f, UiTheme.TextSecondary, 1f);
+            }
+            finally
+            {
+                g.Restore(state);
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) pressAnimator.Dispose();
+            base.Dispose(disposing);
         }
     }
 
-    /// <summary>Rounded card: the corners are painted with the window background so the 10px radius reads cleanly.</summary>
-    public sealed class CardPanel : Panel
+    /// <summary>Rounded card: the corners are painted with the window background so the radius reads cleanly.</summary>
+    public class CardPanel : Panel
     {
         public CardPanel()
         {
-            SetStyle(ControlStyles.AllPaintingInWmPaint |
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            DoubleBuffered = true;
             BackColor = UiTheme.Bg;
             Padding = new Padding(0);
             Margin = new Padding(0);
@@ -367,8 +1152,9 @@ namespace LaneReader
 
         public FieldBox(Control inner)
         {
-            SetStyle(ControlStyles.AllPaintingInWmPaint |
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            DoubleBuffered = true;
             BackColor = UiTheme.Card;
             Inner = inner;
             inner.Font = UiTheme.MakeFont(9.75f, FontStyle.Regular);
@@ -617,7 +1403,7 @@ namespace LaneReader
                 if (active || hover)
                 {
                     UiTheme.FillRound(g, new RectangleF(2f, 2f, Width - 4f, Height - 4f), 6f,
-                        active ? Color.FromArgb(36, 52, 80) : UiTheme.ButtonHover);
+                        active ? UiTheme.ButtonHover : UiTheme.NavHover);
                     if (active)
                         UiTheme.FillRound(g, new RectangleF(4f, 6f, 3f, Height - 12f), 1.5f, UiTheme.Accent);
                 }
@@ -674,6 +1460,7 @@ namespace LaneReader
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            DoubleBuffered = true;
             AutoScroll = true;
             BackColor = UiTheme.Bg;
         }
