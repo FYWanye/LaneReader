@@ -23,7 +23,7 @@ namespace LaneReader
         public static readonly Color Card = Color.FromArgb(42, 42, 42);            // #2A2A2A card
         public static readonly Color CardBorder = Color.FromArgb(58, 58, 60);      // #3A3A3C card border
         public static readonly Color Field = Color.FromArgb(28, 28, 30);           // #1C1C1E input background
-        public static readonly Color FieldBorder = Color.FromArgb(61, 61, 64);     // #3D3D40 input border / off track
+        public static readonly Color FieldBorder = Color.FromArgb(46, 46, 50);     // #2E2E32 input border / off track
         public static readonly Color Separator = Color.FromArgb(58, 58, 60);
         public static readonly Color KeyBadge = Color.FromArgb(31, 31, 34);
 
@@ -46,7 +46,8 @@ namespace LaneReader
         public static readonly Color ButtonPressed = Color.FromArgb(48, 48, 50);
         public static readonly Color SwitchOff = Color.FromArgb(58, 58, 60);           // #3A3A3C  off switch track
         public static readonly Color SwitchKnobOff = Color.FromArgb(160, 160, 160);
-        public static readonly Color ScrollThumb = Color.FromArgb(96, 160, 160, 160);  // 8px translucent scrollbar
+        public static readonly Color ScrollThumb = Color.FromArgb(58, 58, 60);          // #3A3A3C thumb
+        public static readonly Color ScrollThumbHover = Color.FromArgb(74, 74, 78);     // #4A4A4E hover thumb
 
         public const string UiFont = "Microsoft YaHei UI";
 
@@ -727,6 +728,7 @@ namespace LaneReader
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
+            g.Clear(BackColor);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             RectangleF r = new RectangleF(0.5f, 0.5f, Math.Max(1f, Width - 1.5f), Math.Max(1f, Height - 1.5f));
             UiTheme.FillRound(g, r, 14f, UiTheme.Card);
@@ -1137,6 +1139,7 @@ namespace LaneReader
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            e.Graphics.Clear(BackColor);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             RectangleF r = new RectangleF(0.5f, 0.5f, Math.Max(1f, Width - 1.5f), Math.Max(1f, Height - 1.5f));
             UiTheme.FillRound(e.Graphics, r, 10f, UiTheme.Card);
@@ -1171,7 +1174,7 @@ namespace LaneReader
                 cb.BackColor = UiTheme.Field;
                 cb.ForeColor = UiTheme.Text;
             }
-            Height = 30;
+            Height = 32;
             Controls.Add(inner);
             inner.Enter += delegate { focused = true; Invalidate(); };
             inner.GotFocus += delegate { focused = true; Invalidate(); };
@@ -1208,9 +1211,9 @@ namespace LaneReader
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(BackColor);
             RectangleF r = new RectangleF(0.5f, 0.5f, Math.Max(1f, Width - 1.5f), Math.Max(1f, Height - 1.5f));
-            UiTheme.FillRound(g, r, 7f, UiTheme.Field);
+            UiTheme.FillRound(g, r, 8f, UiTheme.Field);
             bool en = Enabled;
-            UiTheme.DrawRound(g, r, 7f,
+            UiTheme.DrawRound(g, r, 8f,
                 focused && en ? UiTheme.Accent : UiTheme.FieldBorder,
                 focused && en ? 1.5f : 1f);
         }
@@ -1234,7 +1237,7 @@ namespace LaneReader
             BackColor = UiTheme.Card;
             ForeColor = UiTheme.Text;
             Cursor = Cursors.Hand;
-            Height = 28;
+            Height = 32;
             TabStop = true;
             AccessibleRole = AccessibleRole.ComboBox;
         }
@@ -1358,9 +1361,9 @@ namespace LaneReader
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(BackColor);
             RectangleF r = new RectangleF(0.5f, 0.5f, Math.Max(1f, Width - 1.5f), Math.Max(1f, Height - 1.5f));
-            UiTheme.FillRound(g, r, 7f, Enabled ? (hover ? UiTheme.ButtonHover : UiTheme.Field) : UiTheme.Field);
+            UiTheme.FillRound(g, r, 8f, Enabled ? (hover ? UiTheme.ButtonHover : UiTheme.Field) : UiTheme.Field);
             bool focused = Focused;
-            UiTheme.DrawRound(g, r, 7f, focused && Enabled ? UiTheme.Accent : UiTheme.FieldBorder, focused && Enabled ? 1.5f : 1f);
+            UiTheme.DrawRound(g, r, 8f, focused && Enabled ? UiTheme.Accent : UiTheme.FieldBorder, focused && Enabled ? 1.5f : 1f);
             string text = SelectedText;
             Rectangle textRect = new Rectangle(10, 0, Math.Max(4, Width - 34), Height);
             TextRenderer.DrawText(g, text, Font, textRect, Enabled ? UiTheme.Text : UiTheme.Muted,
@@ -1426,6 +1429,10 @@ namespace LaneReader
         private const int WM_HSCROLL = 0x0114;
         private const int WM_MOUSEWHEEL = 0x020A;
         private const int WM_SIZE = 0x0005;
+        private const int WM_NCMOUSEMOVE = 0x00A0;
+        private const int WM_NCMOUSELEAVE = 0x02A2;
+        private const int TME_LEAVE = 0x00000002;
+        private const int TME_NONCLIENT = 0x00000010;
 
         private const int SB_HORZ = 0;
         private const int SB_VERT = 1;
@@ -1436,6 +1443,13 @@ namespace LaneReader
         private const int SIF_ALL = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_TRACKPOS;
 
         private const int ThumbThickness = 8;
+
+        // Self-drawn thumb hover state, tracked from the non-client mouse position so a
+        // hovered thumb can brighten (and draw its accent outline) without the OS ever
+        // repainting the light native scrollbar chrome.
+        private bool vertThumbHot;
+        private bool horzThumbHot;
+        private bool leaveArmed;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct SCROLLINFO
@@ -1449,8 +1463,19 @@ namespace LaneReader
             public int nTrackPos;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TRACKMOUSEEVENT
+        {
+            public int cbSize;
+            public int dwFlags;
+            public IntPtr hwndTrack;
+            public int dwHoverTime;
+        }
+
         [DllImport("user32.dll")]
         private static extern bool GetScrollInfo(IntPtr hWnd, int nBar, ref SCROLLINFO si);
+        [DllImport("user32.dll")]
+        private static extern bool TrackMouseEvent(ref TRACKMOUSEEVENT lpEventTrack);
         [DllImport("user32.dll")]
         private static extern IntPtr GetWindowDC(IntPtr hWnd);
         [DllImport("user32.dll")]
@@ -1479,6 +1504,20 @@ namespace LaneReader
                 case WM_SIZE:
                     base.WndProc(ref m);
                     PaintScrollbars();
+                    return;
+                case WM_NCMOUSEMOVE:
+                    base.WndProc(ref m);
+                    UpdateThumbHover(DecodeScreenPos(m.LParam));
+                    return;
+                case WM_NCMOUSELEAVE:
+                    base.WndProc(ref m);
+                    leaveArmed = false;
+                    if (vertThumbHot || horzThumbHot)
+                    {
+                        vertThumbHot = false;
+                        horzThumbHot = false;
+                        PaintScrollbars();
+                    }
                     return;
             }
             base.WndProc(ref m);
@@ -1525,16 +1564,16 @@ namespace LaneReader
             }
         }
 
-        private void DrawThumb(Graphics g, int bar, Rectangle strip)
+        private RectangleF GetThumbRect(int bar, Rectangle strip)
         {
             SCROLLINFO si = new SCROLLINFO();
             si.cbSize = Marshal.SizeOf(typeof(SCROLLINFO));
             si.fMask = SIF_ALL;
-            if (!GetScrollInfo(Handle, bar, ref si)) return;
+            if (!GetScrollInfo(Handle, bar, ref si)) return RectangleF.Empty;
 
             bool vert = bar == SB_VERT;
             int trackLen = vert ? strip.Height : strip.Width;
-            if (trackLen <= 0) return;
+            if (trackLen <= 0) return RectangleF.Empty;
 
             int range = si.nMax - si.nMin;
             int page = Math.Max(1, si.nPage);
@@ -1547,18 +1586,78 @@ namespace LaneReader
             if (frac > 1f) frac = 1f;
             float offset = frac * (trackLen - thumbLen);
 
-            RectangleF thumb;
             if (vert)
             {
                 float x = strip.X + (strip.Width - ThumbThickness) / 2f;
-                thumb = new RectangleF(x, strip.Y + offset, ThumbThickness, thumbLen);
+                return new RectangleF(x, strip.Y + offset, ThumbThickness, thumbLen);
+            }
+            float y = strip.Y + (strip.Height - ThumbThickness) / 2f;
+            return new RectangleF(strip.X + offset, y, thumbLen, ThumbThickness);
+        }
+
+        private void DrawThumb(Graphics g, int bar, Rectangle strip)
+        {
+            RectangleF thumb = GetThumbRect(bar, strip);
+            if (thumb.Width <= 0 || thumb.Height <= 0) return;
+            bool hot = bar == SB_VERT ? vertThumbHot : horzThumbHot;
+            UiTheme.FillRound(g, thumb, ThumbThickness / 2f, hot ? UiTheme.ScrollThumbHover : UiTheme.ScrollThumb);
+            if (hot)
+                UiTheme.DrawRound(g, thumb, ThumbThickness / 2f, UiTheme.Accent, 1f);
+        }
+
+        private static Point DecodeScreenPos(IntPtr lParam)
+        {
+            int raw = unchecked((int)(long)lParam);
+            return new Point((short)(raw & 0xFFFF), (short)((raw >> 16) & 0xFFFF));
+        }
+
+        private void UpdateThumbHover(Point screen)
+        {
+            if (!IsHandleCreated || IsDisposed) return;
+            if (!leaveArmed)
+            {
+                leaveArmed = true;
+                TRACKMOUSEEVENT tme = new TRACKMOUSEEVENT();
+                tme.cbSize = Marshal.SizeOf(typeof(TRACKMOUSEEVENT));
+                tme.dwFlags = TME_LEAVE | TME_NONCLIENT;
+                tme.hwndTrack = Handle;
+                tme.dwHoverTime = 0;
+                TrackMouseEvent(ref tme);
+            }
+            bool newVert = IsOverThumb(screen, SB_VERT);
+            bool newHorz = IsOverThumb(screen, SB_HORZ);
+            if (newVert != vertThumbHot || newHorz != horzThumbHot)
+            {
+                vertThumbHot = newVert;
+                horzThumbHot = newHorz;
+                PaintScrollbars();
+            }
+        }
+
+        private bool IsOverThumb(Point screen, int bar)
+        {
+            int cliW = ClientSize.Width;
+            int cliH = ClientSize.Height;
+            Rectangle strip;
+            if (bar == SB_VERT)
+            {
+                int vw = Width - cliW;
+                if (vw <= 0) return false;
+                strip = new Rectangle(cliW, 0, vw, cliH);
             }
             else
             {
-                float y = strip.Y + (strip.Height - ThumbThickness) / 2f;
-                thumb = new RectangleF(strip.X + offset, y, thumbLen, ThumbThickness);
+                int hh = Height - cliH;
+                if (hh <= 0) return false;
+                strip = new Rectangle(0, cliH, cliW, hh);
             }
-            UiTheme.FillRound(g, thumb, ThumbThickness / 2f, UiTheme.ScrollThumb);
+            RectangleF thumb = GetThumbRect(bar, strip);
+            if (thumb.Width <= 0 || thumb.Height <= 0) return false;
+            Point origin = PointToScreen(Point.Empty);
+            RectangleF screenThumb = new RectangleF(
+                origin.X + thumb.X, origin.Y + thumb.Y, thumb.Width, thumb.Height);
+            screenThumb.Inflate(2f, 2f);
+            return screenThumb.Contains(screen.X, screen.Y);
         }
     }
 }

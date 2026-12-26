@@ -67,6 +67,33 @@ namespace LaneReader
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int attributeValue, int attributeSize);
+
+        private const int DwmImmersiveDarkMode = 20;        // Windows 10 20H1+ / Windows 11
+        private const int DwmImmersiveDarkModeLegacy = 19;  // Windows 10 1809..1903
+
+        /// <summary>
+        /// Paints the standard caption in DWM dark mode so the title bar matches the dark
+        /// client instead of the default white chrome. Attribute 20 is the current value;
+        /// attribute 19 keeps pre-20H1 Windows 10 dark. Both failing leaves the ordinary
+        /// caption, so window behaviour (drag / min / max / close) is untouched.
+        /// </summary>
+        private void ApplyDarkTitleBar()
+        {
+            int useDark = 1;
+            if (DwmSetWindowAttribute(Handle, DwmImmersiveDarkMode, ref useDark, 4) != 0)
+            {
+                DwmSetWindowAttribute(Handle, DwmImmersiveDarkModeLegacy, ref useDark, 4);
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyDarkTitleBar();
+        }
+
         public SettingsForm(OverlaySettings initial)
         {
             cfg = initial != null ? initial.Clone() : new OverlaySettings();
@@ -77,6 +104,7 @@ namespace LaneReader
             MaximizeBox = true;
             MinimizeBox = false;
             ShowInTaskbar = true;
+            ShowIcon = false;   // drop the default WinForms app icon from the dark caption
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96f, 96f);
@@ -563,7 +591,7 @@ namespace LaneReader
             var n = new DarkNumericUpDown
             {
                 Minimum = min, Maximum = max, Value = Math.Max(min, Math.Min(max, value)),
-                Width = 86, Height = 28, Tag = tag, AccessibleName = tag
+                Width = 86, Height = 32, Tag = tag, AccessibleName = tag
             };
             return n;
         }
@@ -574,7 +602,7 @@ namespace LaneReader
             {
                 Minimum = (decimal)min, Maximum = (decimal)max,
                 DecimalPlaces = decimals, Increment = (decimal)increment,
-                Width = 86, Height = 28, Tag = tag, AccessibleName = tag
+                Width = 86, Height = 32, Tag = tag, AccessibleName = tag
             };
             n.Value = Math.Max(n.Minimum, Math.Min(n.Maximum, (decimal)value));
             return n;
@@ -877,7 +905,7 @@ namespace LaneReader
         {
             var plannerCard = Card(0, 42 + RowHeight * 5);
             Head(plannerCard, "排键设置");
-            var planner = new ModernComboBox { Tag = "planner", Width = 220, Height = 30, AccessibleName = "排键手法" };
+            var planner = new ModernComboBox { Tag = "planner", Width = 220, Height = 32, AccessibleName = "排键手法" };
             planner.AddItems(PlannerBridge.PlannerNames);
             if (cfg.Planner >= 0 && cfg.Planner < PlannerBridge.PlannerNames.Length) planner.SelectedIndex = cfg.Planner;
             Row(plannerCard, "排键手法", "选择分配轨道的手法", planner, 42, false);
@@ -894,7 +922,7 @@ namespace LaneReader
         {
             var sourceCard = Card(0, 42 + RowHeight * 2 + 4);
             Head(sourceCard, "谱面数据");
-            var source = new ModernComboBox { Tag = "source", Width = 224, Height = 30, AccessibleName = "谱面数据源" };
+            var source = new ModernComboBox { Tag = "source", Width = 224, Height = 32, AccessibleName = "谱面数据源" };
             source.AddItems(new[] { "自动（优先游戏内存）", "仅游戏内存", "仅磁盘谱面" });
             source.SelectedIndex = cfg.Source == "live" ? 1 : cfg.Source == "disk" ? 2 : 0;
             Row(sourceCard, "谱面数据源", "自动模式在游戏内存不可用时回退到磁盘谱面", source, 42, false);

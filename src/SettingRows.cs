@@ -157,7 +157,7 @@ namespace LaneReader
             ForeColor = UiTheme.Text;
             Font = UiTheme.MakeFont(9.75f, FontStyle.Regular);
             TextAlign = HorizontalAlignment.Center;
-            Height = 28;
+            Height = 32;
             textBox = FindNativeTextBox(this);
             if (textBox != null)
             {
@@ -174,6 +174,28 @@ namespace LaneReader
             Controls.Add(upButton);
             Controls.Add(downButton);
             UpdateTextColor();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            HideNativeSpinButtons();
+        }
+
+        /// <summary>
+        /// Hide the stock up/down arrow control (the first internal child of the native
+        /// NumericUpDown) so only our self-drawn dark step buttons remain. Editing still
+        /// goes through UpButton()/DownButton(), which are independent of the arrow
+        /// control's visibility.
+        /// </summary>
+        private void HideNativeSpinButtons()
+        {
+            foreach (Control c in Controls)
+            {
+                if (ReferenceEquals(c, textBox)) continue;
+                if (c is SpinButton) continue;
+                c.Visible = false;
+            }
         }
 
         private static TextBox FindNativeTextBox(Control root)
@@ -212,7 +234,7 @@ namespace LaneReader
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
             bool focus = ContainsFocus;
-            UiTheme.DrawRound(e.Graphics, r, 7f, focus ? UiTheme.Accent : UiTheme.FieldBorder, focus ? 1.5f : 1f);
+            UiTheme.DrawRound(e.Graphics, r, 8f, focus ? UiTheme.Accent : UiTheme.FieldBorder, focus ? 1.5f : 1f);
         }
 
         private sealed class SpinButton : Button
