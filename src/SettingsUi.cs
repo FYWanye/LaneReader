@@ -598,16 +598,6 @@ namespace LaneReader
     public sealed class CollapsibleCard : CardPanel
     {
         public const int HeaderHeight = 40;
-        private const int CollapseMs = 220;
-        private readonly Stopwatch animClock = new Stopwatch();
-        private readonly MethodInvoker animFrame;
-        private float progress;      // 0 expanded .. 1 collapsed
-        private int target;          // 0 expanded .. 1 collapsed
-        private float fromProgress;
-        private bool pumpRegistered;
-        private int fullHeight;
-        private bool hover;
-        private bool pressed;
         private string title = "";
 
         public CollapsibleCard()
@@ -615,114 +605,12 @@ namespace LaneReader
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             DoubleBuffered = true;
-            animFrame = delegate { OnAnimFrame(); };
         }
 
         public string Title
         {
             get { return title; }
             set { title = value ?? ""; Invalidate(); }
-        }
-
-        public int FullHeight
-        {
-            get { return fullHeight; }
-            set { fullHeight = value; }
-        }
-
-        public bool IsCollapsed { get { return target == 1; } }
-
-        public void SetCollapsed(bool collapsed, bool animate)
-        {
-            target = collapsed ? 1 : 0;
-            if (!animate)
-            {
-                progress = target;
-                ApplyHeight();
-                Invalidate();
-                return;
-            }
-            fromProgress = progress;
-            animClock.Restart();
-            if (!pumpRegistered)
-            {
-                pumpRegistered = true;
-                AnimationPump.Register(this, animFrame);
-            }
-        }
-
-        /// <summary>
-        /// Pump-driven frame: progress comes from the real elapsed time of a Stopwatch,
-        /// never from a fixed per-tick increment, so a delayed message loop cannot make
-        /// the animation stutter or lag behind.
-        /// </summary>
-        private void OnAnimFrame()
-        {
-            if (IsDisposed || !pumpRegistered)
-            {
-                Unregister();
-                return;
-            }
-            float t = animClock.ElapsedMilliseconds / (float)CollapseMs;
-            if (t >= 1f)
-            {
-                t = 1f;
-                Unregister();
-            }
-            progress = fromProgress + (target - fromProgress) * t;
-            ApplyHeight();
-            Invalidate();
-        }
-
-        private void Unregister()
-        {
-            if (pumpRegistered)
-            {
-                pumpRegistered = false;
-                AnimationPump.Unregister(animFrame);
-            }
-        }
-
-        private void ApplyHeight()
-        {
-            int maxContent = Math.Max(0, fullHeight - HeaderHeight);
-            float factor = 1f - Easing.EaseOutBack(progress);
-            if (factor < 0f) factor = 0f;
-            if (factor > 1f) factor = 1f;
-            int h = HeaderHeight + (int)Math.Round(maxContent * factor);
-            if (h != Height) Height = h;
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            base.OnMouseMove(e);
-            bool over = e.Y < HeaderHeight;
-            if (over != hover) { hover = over; Cursor = over ? Cursors.Hand : Cursors.Default; Invalidate(); }
-        }
-
-        protected override void OnMouseLeave(EventArgs e)
-        {
-            base.OnMouseLeave(e);
-            if (hover) { hover = false; pressed = false; Cursor = Cursors.Default; Invalidate(); }
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            base.OnMouseDown(e);
-            if (e.Button == MouseButtons.Left && e.Y < HeaderHeight)
-            {
-                pressed = true;
-                Invalidate();
-            }
-        }
-
-        protected override void OnMouseUp(MouseEventArgs e)
-        {
-            bool toggle = pressed && e.Y < HeaderHeight;
-            pressed = false;
-            base.OnMouseUp(e);
-            if (toggle) SetCollapsed(target == 0, true);
-            else Invalidate();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -734,49 +622,15 @@ namespace LaneReader
             UiTheme.FillRound(g, r, 14f, UiTheme.Card);
             UiTheme.DrawRound(g, r, 14f, UiTheme.CardBorder, 1f);
 
-            // Header hover wash (only when the card is not collapsed, so the strip keeps
-            // reading as a title row instead of a button in the collapsed state).
-            if (hover && pressed) UiTheme.FillRound(g, new RectangleF(1f, 1f, Width - 2f, HeaderHeight - 1f), 13f, Color.FromArgb(18, 255, 255, 255));
-            else if (hover) UiTheme.FillRound(g, new RectangleF(1f, 1f, Width - 2f, HeaderHeight - 1f), 13f, Color.FromArgb(10, 255, 255, 255));
-
             using (Font headFont = UiTheme.MakeFont(10.5f, FontStyle.Bold))
                 TextRenderer.DrawText(g, title, headFont,
-                    new Rectangle(18, 0, Math.Max(20, Width - 60), HeaderHeight),
+                    new Rectangle(18, 0, Math.Max(20, Width - 40), HeaderHeight),
                     UiTheme.Text,
                     TextFormatFlags.VerticalCenter | TextFormatFlags.Left |
                     TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
 
-            // Chevron rotates with the collapse progress.
-            float cx = Width - 26f, cy = HeaderHeight / 2f;
-            GraphicsState state = g.Save();
-            try
-            {
-                g.TranslateTransform(cx, cy);
-                g.RotateTransform(-90f + 180f * progress);
-                using (Pen pen = new Pen(UiTheme.TextSecondary, 1.8f))
-                {
-                    pen.StartCap = LineCap.Round;
-                    pen.EndCap = LineCap.Round;
-                    g.DrawLines(pen, new PointF[] {
-                        new PointF(-3.5f, -2f), new PointF(0.5f, 2f), new PointF(4.5f, -2f)
-                    });
-                }
-            }
-            finally
-            {
-                g.Restore(state);
-            }
             using (Pen sep = new Pen(UiTheme.Separator, 1f))
                 g.DrawLine(sep, 14f, HeaderHeight - 1f, Width - 14f, HeaderHeight - 1f);
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing)
-            {
-                Unregister();
-            }
-            base.Dispose(disposing);
         }
     }
 
@@ -1424,65 +1278,28 @@ namespace LaneReader
     /// </summary>
     internal sealed class ThemedScrollPanel : Panel
     {
-        private const int SB_HORZ = 0;
-        private const int SB_VERT = 1;
-
         private const int ThumbThickness = 6;   // drawn thumb width
         private const int TrackWidth = 10;      // reserved right strip the thumb lives in
         private const int TrackPad = 3;
         private const int ThumbMin = 24;
+        private const int BottomPad = 14;       // trailing space after the last card
 
+        private int scrollOffset;
         private bool thumbHot;
         private bool thumbDragging;
         private int dragStartY;
         private int dragStartOffset;
-
-        [DllImport("user32.dll")]
-        private static extern bool ShowScrollBar(IntPtr hWnd, int wBar, bool bShow);
 
         public ThemedScrollPanel()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             DoubleBuffered = true;
-            AutoScroll = true;
+            AutoScroll = false;
             BackColor = UiTheme.Bg;
-            // Keep the OS from ever drawing its light scrollbar chrome. AutoScroll still
-            // computes the scroll range and the wheel still scrolls; we draw our own thumb.
-            HorizontalScroll.Visible = false;
-            VerticalScroll.Visible = false;
         }
 
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
-            HideNativeScrollbars();
-        }
-
-        protected override void OnLayout(LayoutEventArgs levent)
-        {
-            base.OnLayout(levent);
-            Invalidate();
-        }
-
-        protected override void OnResize(EventArgs eventargs)
-        {
-            base.OnResize(eventargs);
-            Invalidate();
-        }
-
-        protected override void OnScroll(ScrollEventArgs se)
-        {
-            base.OnScroll(se);
-            Invalidate();
-        }
-
-        private void HideNativeScrollbars()
-        {
-            if (!IsHandleCreated || IsDisposed) return;
-            ShowScrollBar(Handle, SB_HORZ, false);
-            ShowScrollBar(Handle, SB_VERT, false);
-        }
+        public int ScrollOffset { get { return scrollOffset; } }
 
         private int ContentHeight()
         {
@@ -1490,20 +1307,59 @@ namespace LaneReader
             foreach (Control c in Controls)
                 if (c != null && c.Visible && !c.IsDisposed)
                     bottom = Math.Max(bottom, c.Bottom);
-            return Math.Max(ClientSize.Height, bottom + Padding.Bottom);
+            return bottom + BottomPad;
+        }
+
+        private int MaxScroll()
+        {
+            return Math.Max(0, ContentHeight() - ClientSize.Height);
+        }
+
+        /// <summary>
+        /// Applies the offset by moving every card by the difference, so the single source
+        /// of truth stays this.scrollOffset and children never drift out of sync. Cards keep
+        /// their creation Y (logical position); scrolling only shifts them by this delta.
+        /// </summary>
+        private void ApplyOffset(int target)
+        {
+            int max = MaxScroll();
+            if (target < 0) target = 0;
+            if (target > max) target = max;
+            int delta = scrollOffset - target;
+            scrollOffset = target;
+            foreach (Control c in Controls)
+                if (!c.IsDisposed) c.Top += delta;
+            Invalidate();
+        }
+
+        public void ScrollTo(int pos)
+        {
+            ApplyOffset(pos);
+        }
+
+        private void ClampAndReposition()
+        {
+            ApplyOffset(scrollOffset);
+        }
+
+        protected override void OnLayout(LayoutEventArgs levent)
+        {
+            base.OnLayout(levent);
+            ClampAndReposition();
+        }
+
+        protected override void OnResize(EventArgs eventargs)
+        {
+            base.OnResize(eventargs);
+            ClampAndReposition();
         }
 
         private RectangleF ThumbRect()
         {
             int viewport = ClientSize.Height;
             int content = ContentHeight();
-            if (content <= viewport) return RectangleF.Empty;
             int maxScroll = content - viewport;
             if (maxScroll <= 0) return RectangleF.Empty;
-
-            int pos = -AutoScrollPosition.Y;
-            if (pos < 0) pos = 0;
-            if (pos > maxScroll) pos = maxScroll;
 
             Rectangle strip = new Rectangle(ClientSize.Width - TrackWidth, 0, TrackWidth, viewport);
             int trackLen = Math.Max(1, strip.Height - TrackPad * 2);
@@ -1512,7 +1368,7 @@ namespace LaneReader
             if (thumbLen < ThumbMin) thumbLen = ThumbMin;
             if (thumbLen > trackLen) thumbLen = trackLen;
 
-            float frac = (float)pos / maxScroll;
+            float frac = (float)scrollOffset / maxScroll;
             float thumbTop = strip.Top + TrackPad + frac * (trackLen - thumbLen);
 
             float x = strip.X + (strip.Width - ThumbThickness) / 2f;
@@ -1539,6 +1395,14 @@ namespace LaneReader
             return thumb.Contains(client.X, client.Y);
         }
 
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            ScrollTo(scrollOffset - e.Delta / 3);
+            HandledMouseEventArgs handled = e as HandledMouseEventArgs;
+            if (handled != null) handled.Handled = true;
+        }
+
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
@@ -1559,12 +1423,17 @@ namespace LaneReader
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (e.Button == MouseButtons.Left && IsOverThumb(e.Location))
+            if (e.Button != MouseButtons.Left) return;
+            if (IsOverThumb(e.Location))
             {
                 thumbDragging = true;
                 dragStartY = e.Y;
-                dragStartOffset = -AutoScrollPosition.Y;
+                dragStartOffset = scrollOffset;
                 Capture = true;
+            }
+            else if (e.X >= ClientSize.Width - TrackWidth)
+            {
+                JumpTo(e.Y);
             }
         }
 
@@ -1591,26 +1460,30 @@ namespace LaneReader
 
         private void DragThumb(int y)
         {
-            int content = ContentHeight();
-            int maxScroll = Math.Max(0, content - ClientSize.Height);
-            if (maxScroll <= 0) return;
+            int max = MaxScroll();
+            if (max <= 0) return;
             Rectangle strip = new Rectangle(ClientSize.Width - TrackWidth, 0, TrackWidth, ClientSize.Height);
             int trackLen = Math.Max(1, strip.Height - TrackPad * 2);
-            float thumbLen = trackLen * (float)ClientSize.Height / content;
-            if (thumbLen < ThumbMin) thumbLen = ThumbMin;
-            if (thumbLen > trackLen) thumbLen = trackLen;
+            float thumbLen = Math.Min(Math.Max(ThumbMin, trackLen * (float)ClientSize.Height / ContentHeight()), trackLen);
             float span = trackLen - thumbLen;
             if (span <= 0f) return;
             int delta = y - dragStartY;
-            SetScroll(dragStartOffset + (int)Math.Round(delta * maxScroll / span));
+            ScrollTo(dragStartOffset + (int)Math.Round(delta * max / span));
         }
 
-        private void SetScroll(int pos)
+        private void JumpTo(int y)
         {
-            int maxScroll = Math.Max(0, ContentHeight() - ClientSize.Height);
-            if (pos < 0) pos = 0;
-            if (pos > maxScroll) pos = maxScroll;
-            AutoScrollPosition = new Point(0, pos);
+            int max = MaxScroll();
+            if (max <= 0) return;
+            Rectangle strip = new Rectangle(ClientSize.Width - TrackWidth, 0, TrackWidth, ClientSize.Height);
+            int trackLen = Math.Max(1, strip.Height - TrackPad * 2);
+            float thumbLen = Math.Min(Math.Max(ThumbMin, trackLen * (float)ClientSize.Height / ContentHeight()), trackLen);
+            float span = trackLen - thumbLen;
+            if (span <= 0f) return;
+            float frac = (y - strip.Top - TrackPad - thumbLen / 2f) / span;
+            if (frac < 0f) frac = 0f;
+            if (frac > 1f) frac = 1f;
+            ScrollTo((int)Math.Round(frac * max));
         }
     }
 }

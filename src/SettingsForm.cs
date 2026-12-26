@@ -30,7 +30,7 @@ namespace LaneReader
 
         private readonly OverlaySettings cfg;
         private readonly OverlaySettings target;
-        private readonly Panel card = new ThemedScrollPanel();
+        private readonly ThemedScrollPanel card = new ThemedScrollPanel();
         private readonly Panel navPanel;
         private readonly Button[] nav = new Button[5];
         private readonly Label pageTitle = new Label { Tag = "pageTitle" };
@@ -56,7 +56,7 @@ namespace LaneReader
         private const int NavW = 172;
         private const int CardMargin = 24;
         private const int CardGap = 14;
-        private const int CardBottomPad = 12;
+        private const int CardBottomPad = 16;
         private const int RowHeight = 56;
         private const int ExpandMs = 300;
         private const int WM_PRINT = 0x0317;
@@ -130,8 +130,7 @@ namespace LaneReader
 
             card.Dock = DockStyle.Fill;
             card.BackColor = Bg;
-            card.Padding = new Padding(0, 0, 4, 12);
-            card.AutoScroll = true;
+            card.Tag = "settingsContent";
             card.Resize += delegate
             {
                 LayoutCards();
@@ -303,7 +302,7 @@ namespace LaneReader
             }
 
             card.SuspendLayout();
-            card.AutoScrollPosition = new Point(0, 0);
+            card.ScrollTo(0);
             switch (idx)
             {
                 case 0: BuildLook(); break;
@@ -571,7 +570,7 @@ namespace LaneReader
             return new CollapsibleCard
             {
                 Location = new Point(CardMargin, y), Size = new Size(AvailableCardWidth(), total),
-                FullHeight = total, Anchor = AnchorStyles.Top | AnchorStyles.Left
+                Anchor = AnchorStyles.Top | AnchorStyles.Left
             };
         }
 

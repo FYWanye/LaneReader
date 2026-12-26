@@ -100,7 +100,7 @@ internal static class LayoutTests
         foreach (Control control in DescendantsAndSelf(form))
         {
             Panel panel = control as Panel;
-            if (panel != null && panel.AutoScroll) return panel;
+            if (panel != null && "settingsContent".Equals(Convert.ToString(panel.Tag, CultureInfo.InvariantCulture))) return panel;
         }
         return null;
     }
@@ -1120,7 +1120,7 @@ internal static class LayoutTests
             foreach (Control control in form.Controls)
             {
                 Panel panel = control as Panel;
-                if (panel != null && panel.AutoScroll) content = panel;
+                if (panel != null && "settingsContent".Equals(Convert.ToString(panel.Tag, CultureInfo.InvariantCulture))) content = panel;
                 foreach (Control child in control.Controls)
                 {
                     Button button = child as Button;
@@ -1158,7 +1158,7 @@ internal static class LayoutTests
             foreach (Control topLevel in form.Controls)
             {
                 Panel panel = topLevel as Panel;
-                if (panel != null && panel.AutoScroll) content = panel;
+                if (panel != null && "settingsContent".Equals(Convert.ToString(panel.Tag, CultureInfo.InvariantCulture))) content = panel;
                 if (panel != null && ContainsButtonText(panel, "外观"))
                 {
                     int count = 0;
