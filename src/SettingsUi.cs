@@ -1418,246 +1418,199 @@ namespace LaneReader
     }
 
     /// <summary>
-    /// Auto-scrolling panel with a themed 8px translucent rounded scrollbar. The native
-    /// scrollbar is kept for interaction (click / drag still work); we only repaint its
-    /// non-client strip so it never shows the light OS chrome.
+    /// Auto-scrolling panel with a fully self-drawn scrollbar. The OS scrollbar is hidden
+    /// (AutoScroll still computes the range and the wheel still scrolls), and the thumb is
+    /// painted in the client area so the light native chrome can never flash back.
     /// </summary>
     internal sealed class ThemedScrollPanel : Panel
     {
-        private const int WM_NCPAINT = 0x0085;
-        private const int WM_VSCROLL = 0x0115;
-        private const int WM_HSCROLL = 0x0114;
-        private const int WM_MOUSEWHEEL = 0x020A;
-        private const int WM_SIZE = 0x0005;
-        private const int WM_NCMOUSEMOVE = 0x00A0;
-        private const int WM_NCMOUSELEAVE = 0x02A2;
-        private const int TME_LEAVE = 0x00000002;
-        private const int TME_NONCLIENT = 0x00000010;
-
         private const int SB_HORZ = 0;
         private const int SB_VERT = 1;
-        private const int SIF_RANGE = 0x1;
-        private const int SIF_PAGE = 0x2;
-        private const int SIF_POS = 0x4;
-        private const int SIF_TRACKPOS = 0x10;
-        private const int SIF_ALL = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_TRACKPOS;
 
-        private const int ThumbThickness = 8;
+        private const int ThumbThickness = 6;   // drawn thumb width
+        private const int TrackWidth = 10;      // reserved right strip the thumb lives in
+        private const int TrackPad = 3;
+        private const int ThumbMin = 24;
 
-        // Self-drawn thumb hover state, tracked from the non-client mouse position so a
-        // hovered thumb can brighten (and draw its accent outline) without the OS ever
-        // repainting the light native scrollbar chrome.
-        private bool vertThumbHot;
-        private bool horzThumbHot;
-        private bool leaveArmed;
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct SCROLLINFO
-        {
-            public int cbSize;
-            public int fMask;
-            public int nMin;
-            public int nMax;
-            public int nPage;
-            public int nPos;
-            public int nTrackPos;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct TRACKMOUSEEVENT
-        {
-            public int cbSize;
-            public int dwFlags;
-            public IntPtr hwndTrack;
-            public int dwHoverTime;
-        }
+        private bool thumbHot;
+        private bool thumbDragging;
+        private int dragStartY;
+        private int dragStartOffset;
 
         [DllImport("user32.dll")]
-        private static extern bool GetScrollInfo(IntPtr hWnd, int nBar, ref SCROLLINFO si);
-        [DllImport("user32.dll")]
-        private static extern bool TrackMouseEvent(ref TRACKMOUSEEVENT lpEventTrack);
-        [DllImport("user32.dll")]
-        private static extern IntPtr GetWindowDC(IntPtr hWnd);
-        [DllImport("user32.dll")]
-        private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+        private static extern bool ShowScrollBar(IntPtr hWnd, int wBar, bool bShow);
 
         public ThemedScrollPanel()
         {
-            SetStyle(ControlStyles.AllPaintingInWmPaint |
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             DoubleBuffered = true;
             AutoScroll = true;
             BackColor = UiTheme.Bg;
+            // Keep the OS from ever drawing its light scrollbar chrome. AutoScroll still
+            // computes the scroll range and the wheel still scrolls; we draw our own thumb.
+            HorizontalScroll.Visible = false;
+            VerticalScroll.Visible = false;
         }
 
-        protected override void WndProc(ref Message m)
+        protected override void OnHandleCreated(EventArgs e)
         {
-            switch (m.Msg)
-            {
-                case WM_NCPAINT:
-                    base.WndProc(ref m);
-                    PaintScrollbars();
-                    return;
-                case WM_VSCROLL:
-                case WM_HSCROLL:
-                case WM_MOUSEWHEEL:
-                case WM_SIZE:
-                    base.WndProc(ref m);
-                    PaintScrollbars();
-                    return;
-                case WM_NCMOUSEMOVE:
-                    base.WndProc(ref m);
-                    UpdateThumbHover(DecodeScreenPos(m.LParam));
-                    return;
-                case WM_NCMOUSELEAVE:
-                    base.WndProc(ref m);
-                    leaveArmed = false;
-                    if (vertThumbHot || horzThumbHot)
-                    {
-                        vertThumbHot = false;
-                        horzThumbHot = false;
-                        PaintScrollbars();
-                    }
-                    return;
-            }
-            base.WndProc(ref m);
+            base.OnHandleCreated(e);
+            HideNativeScrollbars();
         }
 
-        private void PaintScrollbars()
+        protected override void OnLayout(LayoutEventArgs levent)
+        {
+            base.OnLayout(levent);
+            Invalidate();
+        }
+
+        protected override void OnResize(EventArgs eventargs)
+        {
+            base.OnResize(eventargs);
+            Invalidate();
+        }
+
+        protected override void OnScroll(ScrollEventArgs se)
+        {
+            base.OnScroll(se);
+            Invalidate();
+        }
+
+        private void HideNativeScrollbars()
         {
             if (!IsHandleCreated || IsDisposed) return;
-            int cliW = ClientSize.Width;
-            int cliH = ClientSize.Height;
-            int vw = Width - cliW;    // vertical scrollbar strip width (0 when hidden)
-            int hh = Height - cliH;   // horizontal scrollbar strip height (0 when hidden)
-            if (vw <= 0 && hh <= 0) return;
-
-            IntPtr hdc = GetWindowDC(Handle);
-            if (hdc == IntPtr.Zero) return;
-            try
-            {
-                using (Graphics g = Graphics.FromHdc(hdc))
-                {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    using (SolidBrush bg = new SolidBrush(UiTheme.Bg))
-                    {
-                        if (vw > 0)
-                        {
-                            Rectangle strip = new Rectangle(cliW, 0, vw, cliH);
-                            g.FillRectangle(bg, strip);
-                            DrawThumb(g, SB_VERT, strip);
-                        }
-                        if (hh > 0)
-                        {
-                            Rectangle strip = new Rectangle(0, cliH, cliW, hh);
-                            g.FillRectangle(bg, strip);
-                            DrawThumb(g, SB_HORZ, strip);
-                        }
-                        if (vw > 0 && hh > 0)
-                            g.FillRectangle(bg, new Rectangle(cliW, cliH, vw, hh));
-                    }
-                }
-            }
-            finally
-            {
-                ReleaseDC(Handle, hdc);
-            }
+            ShowScrollBar(Handle, SB_HORZ, false);
+            ShowScrollBar(Handle, SB_VERT, false);
         }
 
-        private RectangleF GetThumbRect(int bar, Rectangle strip)
+        private int ContentHeight()
         {
-            SCROLLINFO si = new SCROLLINFO();
-            si.cbSize = Marshal.SizeOf(typeof(SCROLLINFO));
-            si.fMask = SIF_ALL;
-            if (!GetScrollInfo(Handle, bar, ref si)) return RectangleF.Empty;
+            int bottom = 0;
+            foreach (Control c in Controls)
+                if (c != null && c.Visible && !c.IsDisposed)
+                    bottom = Math.Max(bottom, c.Bottom);
+            return Math.Max(ClientSize.Height, bottom + Padding.Bottom);
+        }
 
-            bool vert = bar == SB_VERT;
-            int trackLen = vert ? strip.Height : strip.Width;
-            if (trackLen <= 0) return RectangleF.Empty;
+        private RectangleF ThumbRect()
+        {
+            int viewport = ClientSize.Height;
+            int content = ContentHeight();
+            if (content <= viewport) return RectangleF.Empty;
+            int maxScroll = content - viewport;
+            if (maxScroll <= 0) return RectangleF.Empty;
 
-            int range = si.nMax - si.nMin;
-            int page = Math.Max(1, si.nPage);
-            float thumbLen = trackLen * (float)page / (range + page);
-            if (thumbLen < 24f) thumbLen = 24f;
+            int pos = -AutoScrollPosition.Y;
+            if (pos < 0) pos = 0;
+            if (pos > maxScroll) pos = maxScroll;
+
+            Rectangle strip = new Rectangle(ClientSize.Width - TrackWidth, 0, TrackWidth, viewport);
+            int trackLen = Math.Max(1, strip.Height - TrackPad * 2);
+
+            float thumbLen = trackLen * (float)viewport / content;
+            if (thumbLen < ThumbMin) thumbLen = ThumbMin;
             if (thumbLen > trackLen) thumbLen = trackLen;
 
-            float frac = range > 0 ? (float)(si.nPos - si.nMin) / range : 0f;
-            if (frac < 0f) frac = 0f;
-            if (frac > 1f) frac = 1f;
-            float offset = frac * (trackLen - thumbLen);
+            float frac = (float)pos / maxScroll;
+            float thumbTop = strip.Top + TrackPad + frac * (trackLen - thumbLen);
 
-            if (vert)
-            {
-                float x = strip.X + (strip.Width - ThumbThickness) / 2f;
-                return new RectangleF(x, strip.Y + offset, ThumbThickness, thumbLen);
-            }
-            float y = strip.Y + (strip.Height - ThumbThickness) / 2f;
-            return new RectangleF(strip.X + offset, y, thumbLen, ThumbThickness);
+            float x = strip.X + (strip.Width - ThumbThickness) / 2f;
+            return new RectangleF(x, thumbTop, ThumbThickness, thumbLen);
         }
 
-        private void DrawThumb(Graphics g, int bar, Rectangle strip)
+        protected override void OnPaint(PaintEventArgs e)
         {
-            RectangleF thumb = GetThumbRect(bar, strip);
+            base.OnPaint(e);
+            RectangleF thumb = ThumbRect();
             if (thumb.Width <= 0 || thumb.Height <= 0) return;
-            bool hot = bar == SB_VERT ? vertThumbHot : horzThumbHot;
-            UiTheme.FillRound(g, thumb, ThumbThickness / 2f, hot ? UiTheme.ScrollThumbHover : UiTheme.ScrollThumb);
-            if (hot)
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            UiTheme.FillRound(g, thumb, ThumbThickness / 2f, thumbHot ? UiTheme.ScrollThumbHover : UiTheme.ScrollThumb);
+            if (thumbHot)
                 UiTheme.DrawRound(g, thumb, ThumbThickness / 2f, UiTheme.Accent, 1f);
         }
 
-        private static Point DecodeScreenPos(IntPtr lParam)
+        private bool IsOverThumb(Point client)
         {
-            int raw = unchecked((int)(long)lParam);
-            return new Point((short)(raw & 0xFFFF), (short)((raw >> 16) & 0xFFFF));
-        }
-
-        private void UpdateThumbHover(Point screen)
-        {
-            if (!IsHandleCreated || IsDisposed) return;
-            if (!leaveArmed)
-            {
-                leaveArmed = true;
-                TRACKMOUSEEVENT tme = new TRACKMOUSEEVENT();
-                tme.cbSize = Marshal.SizeOf(typeof(TRACKMOUSEEVENT));
-                tme.dwFlags = TME_LEAVE | TME_NONCLIENT;
-                tme.hwndTrack = Handle;
-                tme.dwHoverTime = 0;
-                TrackMouseEvent(ref tme);
-            }
-            bool newVert = IsOverThumb(screen, SB_VERT);
-            bool newHorz = IsOverThumb(screen, SB_HORZ);
-            if (newVert != vertThumbHot || newHorz != horzThumbHot)
-            {
-                vertThumbHot = newVert;
-                horzThumbHot = newHorz;
-                PaintScrollbars();
-            }
-        }
-
-        private bool IsOverThumb(Point screen, int bar)
-        {
-            int cliW = ClientSize.Width;
-            int cliH = ClientSize.Height;
-            Rectangle strip;
-            if (bar == SB_VERT)
-            {
-                int vw = Width - cliW;
-                if (vw <= 0) return false;
-                strip = new Rectangle(cliW, 0, vw, cliH);
-            }
-            else
-            {
-                int hh = Height - cliH;
-                if (hh <= 0) return false;
-                strip = new Rectangle(0, cliH, cliW, hh);
-            }
-            RectangleF thumb = GetThumbRect(bar, strip);
+            RectangleF thumb = ThumbRect();
             if (thumb.Width <= 0 || thumb.Height <= 0) return false;
-            Point origin = PointToScreen(Point.Empty);
-            RectangleF screenThumb = new RectangleF(
-                origin.X + thumb.X, origin.Y + thumb.Y, thumb.Width, thumb.Height);
-            screenThumb.Inflate(2f, 2f);
-            return screenThumb.Contains(screen.X, screen.Y);
+            thumb.Inflate(3f, 3f);
+            return thumb.Contains(client.X, client.Y);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (thumbDragging)
+            {
+                DragThumb(e.Y);
+                return;
+            }
+            bool hot = IsOverThumb(e.Location);
+            if (hot != thumbHot)
+            {
+                thumbHot = hot;
+                Cursor = hot ? Cursors.Hand : Cursors.Default;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Left && IsOverThumb(e.Location))
+            {
+                thumbDragging = true;
+                dragStartY = e.Y;
+                dragStartOffset = -AutoScrollPosition.Y;
+                Capture = true;
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (thumbDragging)
+            {
+                thumbDragging = false;
+                Capture = false;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (!thumbDragging && thumbHot)
+            {
+                thumbHot = false;
+                Invalidate();
+            }
+        }
+
+        private void DragThumb(int y)
+        {
+            int content = ContentHeight();
+            int maxScroll = Math.Max(0, content - ClientSize.Height);
+            if (maxScroll <= 0) return;
+            Rectangle strip = new Rectangle(ClientSize.Width - TrackWidth, 0, TrackWidth, ClientSize.Height);
+            int trackLen = Math.Max(1, strip.Height - TrackPad * 2);
+            float thumbLen = trackLen * (float)ClientSize.Height / content;
+            if (thumbLen < ThumbMin) thumbLen = ThumbMin;
+            if (thumbLen > trackLen) thumbLen = trackLen;
+            float span = trackLen - thumbLen;
+            if (span <= 0f) return;
+            int delta = y - dragStartY;
+            SetScroll(dragStartOffset + (int)Math.Round(delta * maxScroll / span));
+        }
+
+        private void SetScroll(int pos)
+        {
+            int maxScroll = Math.Max(0, ContentHeight() - ClientSize.Height);
+            if (pos < 0) pos = 0;
+            if (pos > maxScroll) pos = maxScroll;
+            AutoScrollPosition = new Point(0, pos);
         }
     }
 }

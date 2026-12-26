@@ -56,6 +56,7 @@ namespace LaneReader
         private const int NavW = 172;
         private const int CardMargin = 24;
         private const int CardGap = 14;
+        private const int CardBottomPad = 12;
         private const int RowHeight = 56;
         private const int ExpandMs = 300;
         private const int WM_PRINT = 0x0317;
@@ -564,10 +565,13 @@ namespace LaneReader
 
         private CollapsibleCard Card(int y, int h)
         {
+            // Bottom padding keeps the last row clear of the card's rounded bottom corner,
+            // so the opaque row background can never square the corner off.
+            int total = h + CardBottomPad;
             return new CollapsibleCard
             {
-                Location = new Point(CardMargin, y), Size = new Size(AvailableCardWidth(), h),
-                FullHeight = h, Anchor = AnchorStyles.Top | AnchorStyles.Left
+                Location = new Point(CardMargin, y), Size = new Size(AvailableCardWidth(), total),
+                FullHeight = total, Anchor = AnchorStyles.Top | AnchorStyles.Left
             };
         }
 
