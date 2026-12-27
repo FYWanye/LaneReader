@@ -11,21 +11,21 @@ namespace LaneReader
 {
     /// <summary>
     /// Shared palette and drawing helpers for the settings window. Strict two-surface
-    /// dark theme: #121212 window, #1C1C1E sidebar/fields, #2A2A2A cards, white primary
-    /// text, #A0A0A0 secondary text and one single tech-blue accent #0A84FF. No other
+    /// dark theme: #121212 window, #1A1A1C sidebar/fields, #1E1E20 cards, white primary
+    /// text, #A0A0A5 secondary text and one single tech-blue accent #0A84FF. No other
     /// saturated colour is allowed anywhere in the UI.
     /// </summary>
     internal static class UiTheme
     {
         // Surfaces
         public static readonly Color Bg = Color.FromArgb(18, 18, 18);              // #121212 window
-        public static readonly Color Sidebar = Color.FromArgb(28, 28, 30);         // #1C1C1E left nav
-        public static readonly Color Card = Color.FromArgb(42, 42, 42);            // #2A2A2A card
-        public static readonly Color CardBorder = Color.FromArgb(58, 58, 60);      // #3A3A3C card border
-        public static readonly Color Field = Color.FromArgb(28, 28, 30);           // #1C1C1E input background
+        public static readonly Color Sidebar = Color.FromArgb(26, 26, 28);         // #1A1A1C left nav
+        public static readonly Color Card = Color.FromArgb(30, 30, 32);            // #1E1E20 card
+        public static readonly Color CardBorder = Color.FromArgb(46, 46, 50);      // #2E2E32 card border
+        public static readonly Color Field = Color.FromArgb(26, 26, 28);           // #1A1A1C input background
         public static readonly Color FieldBorder = Color.FromArgb(46, 46, 50);     // #2E2E32 input border / off track
-        public static readonly Color Separator = Color.FromArgb(58, 58, 60);
-        public static readonly Color KeyBadge = Color.FromArgb(31, 31, 34);
+        public static readonly Color Separator = Color.FromArgb(46, 46, 50);       // #2E2E32 divider
+        public static readonly Color KeyBadge = Color.FromArgb(36, 36, 38);        // #242426 key badge
 
         // Accent
         public static readonly Color Accent = Color.FromArgb(10, 132, 255);        // #0A84FF on / primary
@@ -34,18 +34,18 @@ namespace LaneReader
 
         // Text
         public static readonly Color Text = Color.FromArgb(255, 255, 255);         // #FFFFFF primary
-        public static readonly Color TextSecondary = Color.FromArgb(160, 160, 160);// #A0A0A0 secondary
-        public static readonly Color Muted = Color.FromArgb(160, 160, 160);        // #A0A0A0 description
-        public static readonly Color Dim = Color.FromArgb(110, 110, 114);          // disabled
+        public static readonly Color TextSecondary = Color.FromArgb(160, 160, 165);// #A0A0A5 secondary
+        public static readonly Color Muted = Color.FromArgb(160, 160, 165);        // #A0A0A5 description
+        public static readonly Color Dim = Color.FromArgb(90, 90, 94);             // #5A5A5E disabled
 
         // Navigation / controls
         public static readonly Color NavActive = Color.FromArgb(26, 255, 255, 255);    // rgba(255,255,255,0.10)
         public static readonly Color NavHover = Color.FromArgb(15, 255, 255, 255);
-        public static readonly Color Button = Color.FromArgb(58, 58, 60);              // #3A3A3C
-        public static readonly Color ButtonHover = Color.FromArgb(69, 69, 72);
-        public static readonly Color ButtonPressed = Color.FromArgb(48, 48, 50);
-        public static readonly Color SwitchOff = Color.FromArgb(58, 58, 60);           // #3A3A3C  off switch track
-        public static readonly Color SwitchKnobOff = Color.FromArgb(160, 160, 160);
+        public static readonly Color Button = Color.FromArgb(36, 36, 38);              // #242426 secondary button
+        public static readonly Color ButtonHover = Color.FromArgb(46, 46, 50);         // #2E2E32
+        public static readonly Color ButtonPressed = Color.FromArgb(26, 26, 28);       // #1A1A1C
+        public static readonly Color SwitchOff = Color.FromArgb(46, 46, 50);           // #2E2E32  off switch track
+        public static readonly Color SwitchKnobOff = Color.FromArgb(160, 160, 165);    // #A0A0A5
         public static readonly Color ScrollThumb = Color.FromArgb(58, 58, 60);          // #3A3A3C thumb
         public static readonly Color ScrollThumbHover = Color.FromArgb(74, 74, 78);     // #4A4A4E hover thumb
 
@@ -664,10 +664,10 @@ namespace LaneReader
 
         private sealed class DarkColorTable : ProfessionalColorTable
         {
-            public override Color ToolStripDropDownBackground { get { return Color.FromArgb(28, 28, 30); } }
-            public override Color ImageMarginGradientBegin { get { return Color.FromArgb(28, 28, 30); } }
-            public override Color ImageMarginGradientMiddle { get { return Color.FromArgb(28, 28, 30); } }
-            public override Color ImageMarginGradientEnd { get { return Color.FromArgb(28, 28, 30); } }
+            public override Color ToolStripDropDownBackground { get { return UiTheme.Sidebar; } }
+            public override Color ImageMarginGradientBegin { get { return UiTheme.Sidebar; } }
+            public override Color ImageMarginGradientMiddle { get { return UiTheme.Sidebar; } }
+            public override Color ImageMarginGradientEnd { get { return UiTheme.Sidebar; } }
             public override Color MenuBorder { get { return UiTheme.CardBorder; } }
             public override Color MenuItemBorder { get { return UiTheme.CardBorder; } }
             public override Color MenuItemSelected { get { return UiTheme.Card; } }
@@ -996,8 +996,8 @@ namespace LaneReader
             e.Graphics.Clear(BackColor);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             RectangleF r = new RectangleF(0.5f, 0.5f, Math.Max(1f, Width - 1.5f), Math.Max(1f, Height - 1.5f));
-            UiTheme.FillRound(e.Graphics, r, 10f, UiTheme.Card);
-            UiTheme.DrawRound(e.Graphics, r, 10f, UiTheme.CardBorder, 1f);
+            UiTheme.FillRound(e.Graphics, r, 14f, UiTheme.Card);
+            UiTheme.DrawRound(e.Graphics, r, 14f, UiTheme.CardBorder, 1f);
         }
     }
 

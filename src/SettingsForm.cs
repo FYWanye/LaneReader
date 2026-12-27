@@ -700,7 +700,7 @@ namespace LaneReader
             Head(window, "悬浮窗");
             SliderValuePair opacity = Slider("opacity", OverlaySettings.OpacityMin, OverlaySettings.OpacityMax, cfg.Opacity, "%", 0);
             opacity.AccessibleName = "整体透明度";
-            Row(window, "整体透明度", "悬浮窗整体不透明度，数值越大越清晰", opacity, 42, false);
+            Row(window, "整体透明度", "设置悬浮窗整体的不透明度，数值越大越不透明", opacity, 42, false);
             AddWindowSizeRow(window, 42 + RowHeight);
             Row(window, "音符高度", "设为 0 时根据皮肤与轨道宽度自动适配", Number("noteHeight", OverlaySettings.NoteHeightMin, OverlaySettings.NoteHeightMax, cfg.NoteHeight), 42 + RowHeight * 2, false);
             Row(window, "目标帧率", "悬浮窗渲染帧率，越高越流畅、占用越高", Number("targetFps", OverlaySettings.TargetFpsMin, OverlaySettings.TargetFpsMax, cfg.TargetFps), 42 + RowHeight * 3, false);
@@ -959,72 +959,77 @@ namespace LaneReader
         {
             var about = Card(0, 520);
             Head(about, "关于");
-            int w = Math.Max(360, about.ClientSize.Width - 36);
 
-            Label appTitle = MakeInfoLabel("LaneReader", 18, 58, w, 30, UiTheme.Text, UiTheme.MakeFont(16f, FontStyle.Bold));
-            about.Controls.Add(appTitle);
-            Label appMeta = MakeInfoLabel("版本 " + AppVersion + "  ·  作者 " + AppAuthor, 18, 90, w, 22, UiTheme.TextSecondary, baseFont);
-            about.Controls.Add(appMeta);
-            Label intro = MakeInfoLabel(
-                "冰与火之舞（ADOFAI）读谱悬浮窗：实时读谱、落键提示与皮肤美化，一眼看清每一段节奏。",
-                18, 118, w, 22, UiTheme.Text, baseFont);
-            about.Controls.Add(intro);
-
-            Label featureHead = MakeInfoLabel("主要功能", 18, 152, w, 22, UiTheme.Text, headFont);
-            about.Controls.Add(featureHead);
-            string[] features =
+            TableLayoutPanel body = new TableLayoutPanel
             {
-                "通过游戏内共享内存实时读取谱面与歌曲时钟，进入关卡后自动显示后续音符与排键提示，无需手动选谱。",
-                "在内存读取不可用时自动回退：扫描游戏进程定位当前 .adofai 谱面，结合磁盘谱面与只读时钟继续同步显示。",
-                "提供指法、时间重置、分手三种排键手法，并可调节内轮优先、轮指窗口、双押合并与音符提前量。",
-                "支持导入 osu! 皮肤（.osk / PNG）并自动配色，音符样式、判定线、文字与透明度均可自定义。",
-                "内置 FrostBeat 补丁的一键安装与修复，自动完成游戏内读取模块的部署与升级。"
+                Location = new Point(18, 42),
+                Size = new Size(about.ClientSize.Width - 36, about.ClientSize.Height - 42 - CardBottomPad),
+                ColumnCount = 1,
+                RowCount = 0,
+                BackColor = UiTheme.Card,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
             };
-            Label featuresLabel = MakeInfoLabel(string.Join("\n", features), 18, 180, w, 110, UiTheme.TextSecondary, baseFont);
-            about.Controls.Add(featuresLabel);
+            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
-            Label licenseHead = MakeInfoLabel("开源许可", 18, 298, w, 22, UiTheme.Text, headFont);
-            about.Controls.Add(licenseHead);
-            Label license = MakeInfoLabel(
+            AddAboutRow(body, "LaneReader", UiTheme.MakeFont(16f, FontStyle.Bold), UiTheme.Text, 32, 6);
+            AddAboutRow(body, "版本 " + AppVersion + "  ·  作者 " + AppAuthor, baseFont, UiTheme.TextSecondary, 22, 14);
+            AddAboutRow(body,
+                "LaneReader 是《冰与火之舞》(A Dance of Fire and Ice) 的读谱悬浮窗。进入关卡后，它会实时读取谱面与歌曲时钟，把后续音符与落键提示叠加显示在屏幕上。你可以导入 osu! 皮肤自定义外观，也可以调节透明度、下落速度与排键手法等参数。",
+                baseFont, UiTheme.Text, 60, 16);
+            AddAboutRow(body, "主要功能", headFont, UiTheme.Text, 24, 8);
+            AddAboutRow(body,
+                "通过游戏内共享内存实时读取谱面与歌曲时钟，进入关卡后自动显示后续音符与排键提示，无需手动选谱。\n" +
+                "在内存读取不可用时自动回退：扫描游戏进程定位当前 .adofai 谱面，结合磁盘谱面与只读时钟继续同步显示。\n" +
+                "提供指法、时间重置、分手三种排键手法，并可调节内轮优先、轮指窗口、双押合并与音符提前量。\n" +
+                "支持导入 osu! 皮肤（.osk / PNG）并自动配色，音符样式、判定线、文字与透明度均可自定义。\n" +
+                "内置 FrostBeat 补丁的一键安装与修复，自动完成游戏内读取模块的部署与升级。",
+                baseFont, UiTheme.TextSecondary, 110, 16);
+            AddAboutRow(body, "开源许可", headFont, UiTheme.Text, 24, 8);
+            AddAboutRow(body,
                 "本软件以 MIT 许可证开源：允许任何人自由使用、复制、修改、合并、发布与再许可，仅需保留版权与许可声明。",
-                18, 324, w, 22, UiTheme.TextSecondary, baseFont);
-            about.Controls.Add(license);
+                baseFont, UiTheme.TextSecondary, 44, 16);
+            AddAboutRow(body, "项目链接", headFont, UiTheme.Text, 24, 8);
 
-            Label linkHead = MakeInfoLabel("项目链接", 18, 354, w, 22, UiTheme.Text, headFont);
-            about.Controls.Add(linkHead);
             var link = new LinkLabel
             {
-                Text = ProjectUrl, AutoSize = false,
-                Location = new Point(18, 380), Size = new Size(w, 22),
+                Text = ProjectUrl, AutoSize = false, Dock = DockStyle.Fill,
                 Font = baseFont, LinkColor = UiTheme.Accent,
                 ActiveLinkColor = UiTheme.AccentHover,
                 VisitedLinkColor = UiTheme.Accent,
-                BackColor = CardBg
+                BackColor = UiTheme.Card,
+                Margin = Padding.Empty, Padding = new Padding(0, 0, 0, 8)
             };
             link.LinkClicked += delegate(object sender, LinkLabelLinkClickedEventArgs e)
             {
                 try { Process.Start(ProjectUrl); }
                 catch { }
             };
-            about.Controls.Add(link);
+            body.RowCount++;
+            body.RowStyles.Add(new RowStyle(SizeType.Absolute, 22f));
+            body.Controls.Add(link, 0, body.RowCount - 1);
 
-            Label thanksHead = MakeInfoLabel("致谢", 18, 410, w, 22, UiTheme.Text, headFont);
-            about.Controls.Add(thanksHead);
-            Label thanks = MakeInfoLabel(
+            AddAboutRow(body, "致谢", headFont, UiTheme.Text, 24, 8);
+            AddAboutRow(body,
                 "感谢冰与火之舞与 osu! 社区的谱面、皮肤与模组生态，以及所有为读谱体验提供反馈的玩家。",
-                18, 436, w, 44, UiTheme.TextSecondary, baseFont);
-            about.Controls.Add(thanks);
+                baseFont, UiTheme.TextSecondary, 44, 4);
+
+            about.Controls.Add(body);
             card.Content.Controls.Add(about);
         }
 
-        private static Label MakeInfoLabel(string text, int x, int y, int w, int h, Color color, Font font)
+        private static void AddAboutRow(TableLayoutPanel body, string text, Font font, Color color, int height, int bottomPad)
         {
-            return new Label
+            var label = new Label
             {
-                Text = text, AutoSize = false, Location = new Point(x, y),
-                Size = new Size(w, h), ForeColor = color, BackColor = UiTheme.Card,
-                Font = font, TextAlign = ContentAlignment.TopLeft
+                Text = text, AutoSize = false, Dock = DockStyle.Fill,
+                ForeColor = color, BackColor = UiTheme.Card,
+                Font = font, TextAlign = ContentAlignment.TopLeft,
+                Margin = Padding.Empty, Padding = new Padding(0, 0, 0, bottomPad)
             };
+            body.RowCount++;
+            body.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            body.Controls.Add(label, 0, body.RowCount - 1);
         }
 
         // ------------------------------------------------------------ readback

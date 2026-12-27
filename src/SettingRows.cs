@@ -78,14 +78,16 @@ namespace LaneReader
             if (titleLabel == null || editorHost == null) return;
             int editorWidth = editor != null ? Math.Max(44, editor.Width) : 44;
             int left = child ? 40 : 18;
-            int editorX = Math.Max(left + 170, Width - editorWidth - 18);
+            int editorX = Width - editorWidth - 18;
+            int labelWidth = Math.Max(120, (int)(Width * 0.40f));
+            if (editorX - left < labelWidth + 14) labelWidth = Math.Max(80, editorX - left - 14);
             editorHost.SetBounds(editorX, 0, Math.Max(44, Width - editorX - 18), Height);
             if (editor != null)
             {
                 int h = Math.Min(editor.Height, Height - 12);
                 editor.Location = new Point(Math.Max(0, editorHost.Width - editor.Width), (Height - h) / 2);
             }
-            int textWidth = Math.Max(60, editorX - left - 18);
+            int textWidth = labelWidth;
             titleLabel.SetBounds(left, string.IsNullOrEmpty(descriptionLabel.Text) ? 0 : 7,
                 textWidth, string.IsNullOrEmpty(descriptionLabel.Text) ? Height : 24);
             descriptionLabel.SetBounds(left, 30, textWidth, 18);
