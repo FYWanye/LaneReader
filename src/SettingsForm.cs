@@ -237,10 +237,10 @@ namespace LaneReader
             // Animate only on a real, visible switch between two pages. The very first page
             // built in the constructor snaps into place before the form is shown.
             //
-            // Only the sidebar indicator and the page title colour animate. The page body is
-            // swapped synchronously and invalidated once: sliding or fading it used to repaint
-            // the whole viewport on every frame, which stalled on text-heavy pages and made
-            // the labels flash.
+            // Sidebar indicator, page title colour and the page body animate. The body swap
+            // itself is synchronous; the 180ms fade/rise is a single snapshot blit per frame
+            // (see ThemedScrollPanel.BeginPageTransition), so a text-heavy page is never
+            // repainted label-by-label and the labels never flash.
             bool animate = Visible && IsHandleCreated && currentSection >= 0;
             skinGeneration++;
             currentSection = idx;
@@ -257,6 +257,7 @@ namespace LaneReader
 
             // Build the new page in one suspended layout pass, replacing the old controls
             // before anything paints, so no frame ever shows a half-built page.
+            card.CancelPageTransition();
             card.SuspendLayout();
             card.Content.SuspendLayout();
             DisposeCards(currentCards);
@@ -275,7 +276,12 @@ namespace LaneReader
             card.Content.ResumeLayout(false);
             card.ResumeLayout();
             card.Content.PerformLayout();
-            card.InvalidateViewport();
+            // Flush the panel's own layout before the snapshot is taken: contentHost must already
+            // have the new page's final height, otherwise the layout that lands one message later
+            // sees a size change and ends the fade on its very first frame.
+            card.PerformLayout();
+            if (animate) card.BeginPageTransition();
+            else card.InvalidateViewport();
         }
 
         /// <summary>Places the sidebar selection pill on the nav entry, optionally gliding there.</summary>

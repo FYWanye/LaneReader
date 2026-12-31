@@ -193,6 +193,34 @@ namespace LaneReader
             float u = t - 1f;
             return 1f + (c1 + 1f) * u * u * u + c1 * u * u;
         }
+
+        /// <summary>
+        /// Light spring for the switch knob: peaks at about +6% around t = 0.62 and then
+        /// settles to exactly 1, so the knob nudges just past its target and comes back
+        /// without leaving the track.
+        /// </summary>
+        public static float SpringSoft(float t)
+        {
+            if (t <= 0f) return 0f;
+            if (t >= 1f) return 1f;
+            const float c1 = 1.3f;
+            float u = t - 1f;
+            return 1f + (c1 + 1f) * u * u * u + c1 * u * u;
+        }
+
+        /// <summary>
+        /// Release spring for the button press scale: the curve peaks at about 2.0 around
+        /// t = 0.4, which turns a 0.96 -> 1.0 release into a +4% overshoot before settling
+        /// exactly on 1.0.
+        /// </summary>
+        public static float SpringBack(float t)
+        {
+            if (t <= 0f) return 0f;
+            if (t >= 1f) return 1f;
+            const float c1 = 8.5f;
+            float u = t - 1f;
+            return 1f + (c1 + 1f) * u * u * u + c1 * u * u;
+        }
     }
 
     /// <summary>
@@ -352,6 +380,7 @@ namespace LaneReader
         private readonly Control owner;
         private readonly float durationMs;
         private readonly Action<float> apply;
+        private readonly Func<float, float> curve;
         private MethodInvoker frame;
         private float value;
         private float from;
@@ -360,10 +389,17 @@ namespace LaneReader
         private bool running;
 
         public FloatTween(Control owner, float durationMs, Action<float> apply)
+            : this(owner, durationMs, apply, null)
+        {
+        }
+
+        public FloatTween(Control owner, float durationMs, Action<float> apply,
+            Func<float, float> curve)
         {
             this.owner = owner;
             this.durationMs = durationMs > 1f ? durationMs : 1f;
             this.apply = apply;
+            this.curve = curve;
         }
 
         public float Value { get { return value; } }
@@ -451,36 +487,77 @@ namespace LaneReader
                 return;
             }
             if (t < 0f) t = 0f;
-            value = from + (to - from) * Easing.EaseOutCubic(t);
+            float eased = curve != null ? curve(t) : Easing.EaseOutCubic(t);
+            value = from + (to - from) * eased;
             Apply(value);
         }
     }
 
     /// <summary>
-    /// Press-scale animator shared by every button: pressing snaps down to 0.96 and
-    /// releasing eases back to 1.0 over 120ms. Moving the mouse off the button or losing
-    /// the mouse capture cancels the press so the button can never stay shrunk.
+    /// Press-scale animator shared by every button. Pressing eases from 1.0 down to 0.96
+    /// over 90ms; releasing springs back to exactly 1.0 over 140ms with a +4% overshoot
+    /// (easeOutBack, peak 2.0 on the 0.96 -> 1.0 range). Moving the mouse off the button,
+    /// losing the capture or disabling the button cancels any press so it never stays
+    /// shrunk.
     /// </summary>
     internal sealed class PressAnimator
     {
         private const float PressedScale = 0.96f;
-        private readonly FloatTween tween;
+        private const float PressInMs = 90f;
+        private const float ReleaseMs = 140f;
+        private readonly Control control;
+        private readonly FloatTween downTween;
+        private readonly FloatTween upTween;
+        private float scale;
 
         public PressAnimator(Control control)
         {
-            tween = new FloatTween(control, 120f, delegate(float v)
+            this.control = control;
+            scale = 1f;
+            downTween = new FloatTween(control, PressInMs, delegate(float v)
             {
-                if (control != null && !control.IsDisposed) control.Invalidate();
+                scale = v;
+                if (this.control != null && !this.control.IsDisposed) this.control.Invalidate();
             });
-            tween.Set(1f);
+            upTween = new FloatTween(control, ReleaseMs, delegate(float v)
+            {
+                scale = v;
+                if (this.control != null && !this.control.IsDisposed) this.control.Invalidate();
+            }, Easing.SpringBack);
+            downTween.Set(1f);
+            upTween.Set(1f);
         }
 
-        public float Scale { get { return tween.Value; } }
+        public float Scale { get { return scale; } }
 
-        public void Down() { tween.Set(PressedScale); }
-        public void Up() { tween.To(1f); }
-        public void Cancel() { tween.Set(1f); }
-        public void Dispose() { tween.Dispose(); }
+        public void Down()
+        {
+            upTween.Stop();
+            downTween.Set(scale);
+            downTween.To(PressedScale);
+        }
+
+        public void Up()
+        {
+            downTween.Stop();
+            if (Math.Abs(scale - 1f) < 0.0001f) return;
+            upTween.Set(scale);
+            upTween.To(1f);
+        }
+
+        public void Cancel()
+        {
+            downTween.Stop();
+            upTween.Stop();
+            scale = 1f;
+            if (control != null && !control.IsDisposed) control.Invalidate();
+        }
+
+        public void Dispose()
+        {
+            downTween.Dispose();
+            upTween.Dispose();
+        }
     }
 
     /// <summary>Dark rounded card with a clickable header strip that collapses the body.</summary>
@@ -566,14 +643,14 @@ namespace LaneReader
 
     /// <summary>
     /// Owner-drawn capsule switch. Still a real CheckBox, so keyboard and the layout tests
-    /// keep working; the slide between off and on is a 140ms easeOutCubic tween driven by
-    /// the shared pump, so rapid clicks interpolate from the current position and always
-    /// settle on the exact Checked state.
+    /// keep working; the slide between off and on is a 150ms spring tween (light easeOutBack
+    /// overshoot) driven by the shared pump, so rapid clicks interpolate from the current
+    /// position and always settle on the exact Checked state.
     /// </summary>
     public sealed class ModernCheckBox : CheckBox
     {
         private readonly FloatTween animTween;
-        private float anim;      // 0 = off, 1 = on
+        private float anim;      // 0 = off, 1 = on (may overshoot slightly while springing)
 
         public ModernCheckBox()
         {
@@ -586,11 +663,11 @@ namespace LaneReader
             Font = UiTheme.MakeFont(9.75f, FontStyle.Regular);
             Cursor = Cursors.Hand;
             anim = 0f;
-            animTween = new FloatTween(this, 140f, delegate(float v)
+            animTween = new FloatTween(this, 150f, delegate(float v)
             {
                 anim = v;
                 if (!IsDisposed) Invalidate();
-            });
+            }, Easing.SpringSoft);
             animTween.Set(0f);
         }
 
@@ -1556,6 +1633,9 @@ namespace LaneReader
         private const int ThumbMin = 24;
         private const int BottomPad = 14;       // trailing space after the last card
         private const float ThumbHoverMs = 110f;
+        private const float PageFadeMs = 180f;
+        private const float PageFadeStart = 0.20f;  // first frame already shows the page, never blank
+        private const int PageRisePx = 10;
 
         private readonly ContentHost contentHost;
         private readonly FloatTween thumbHotTween;
@@ -1565,6 +1645,17 @@ namespace LaneReader
         private bool thumbDragging;
         private int dragStartY;
         private int dragStartOffset;
+
+        // Page switch transition: one snapshot of the freshly built page is faded and risen
+        // over 180ms, so the per-frame repaint cost stays a single constant blit instead of
+        // repainting every label on a text-heavy page.
+        private FloatTween pageTween;
+        private Bitmap pageSnapshot;
+        private ImageAttributes pageAttrs;
+        private ColorMatrix pageMatrix;
+        private float pageAlpha;
+        private int pageOffset;
+        private bool pageTransitioning;
 
         public ThemedScrollPanel()
         {
@@ -1616,8 +1707,14 @@ namespace LaneReader
             if (contentHost == null) return 0;
             int bottom = 0;
             foreach (Control c in contentHost.Controls)
-                if (c != null && c.Visible && !c.IsDisposed)
-                    bottom = Math.Max(bottom, c.Bottom);
+            {
+                if (c == null || c.IsDisposed) continue;
+                // While a page transition has contentHost hidden, its children report
+                // Visible == false through their parent chain; the logical height must
+                // still come from the cards so the scrollbar geometry never collapses.
+                if (!pageTransitioning && !c.Visible) continue;
+                bottom = Math.Max(bottom, c.Bottom);
+            }
             return bottom + BottomPad;
         }
 
@@ -1628,6 +1725,8 @@ namespace LaneReader
 
         public void ScrollTo(int pos)
         {
+            // Any scroll input ends the page fade immediately so the drag / wheel stays 1:1.
+            if (pageTransitioning) FinishPageTransition();
             int max = MaxScroll();
             if (pos < 0) pos = 0;
             if (pos > max) pos = max;
@@ -1649,13 +1748,116 @@ namespace LaneReader
             if (contentHost != null && !contentHost.IsDisposed) contentHost.Invalidate();
         }
 
+        // ------------------------------------------------------------ page transition
+
+        /// <summary>
+        /// Starts the 180ms page switch transition: the freshly built page is captured once
+        /// into a viewport-sized snapshot, the real controls are hidden, and each animation
+        /// frame only blits that snapshot with a fading alpha and a small upward offset.
+        /// At the final frame the real controls come back at the exact scroll position, so a
+        /// text-heavy page costs one constant-size blit per frame instead of repainting its
+        /// whole label tree. The scrollbar is never covered: the snapshot stops at the
+        /// content width.
+        /// </summary>
+        public void BeginPageTransition()
+        {
+            if (IsDisposed || contentHost == null) return;
+            CancelPageTransition();
+            if (!IsHandleCreated || !Visible) return;
+            if (ClientSize.Width <= 0 || ClientSize.Height <= 0 || contentHost.Width <= 0) return;
+            Form form = FindForm();
+            if (form != null && (!form.Visible || !form.ContainsFocus)) return;
+
+            int viewW = contentHost.Width;
+            int viewH = Math.Min(contentHost.Height, ClientSize.Height);
+            if (viewH <= 0) return;
+            Bitmap snapshot = null;
+            try
+            {
+                snapshot = new Bitmap(viewW, viewH, PixelFormat.Format32bppArgb);
+                using (Graphics g = Graphics.FromImage(snapshot))
+                {
+                    g.Clear(UiTheme.Bg);
+                }
+                contentHost.DrawToBitmap(snapshot, new Rectangle(0, 0, viewW, viewH));
+            }
+            catch
+            {
+                if (snapshot != null) snapshot.Dispose();
+                return;
+            }
+
+            pageSnapshot = snapshot;
+            pageAttrs = new ImageAttributes();
+            pageTransitioning = true;
+            pageAlpha = PageFadeStart;
+            pageOffset = PageRisePx;
+            contentHost.Visible = false;
+            if (pageTween == null)
+                pageTween = new FloatTween(this, PageFadeMs, ApplyPageTransition);
+            pageTween.Set(0f);
+            pageTween.To(1f);
+            Invalidate();
+        }
+
+        /// <summary>Ends any in-flight page transition immediately, before the page is rebuilt.</summary>
+        public void CancelPageTransition()
+        {
+            if (pageTween != null) pageTween.Stop();
+            pageTransitioning = false;
+            if (contentHost != null && !contentHost.IsDisposed) contentHost.Visible = true;
+            DisposePageSnapshot();
+        }
+
+        private void ApplyPageTransition(float v)
+        {
+            if (IsDisposed) return;
+            if (v >= 1f)
+            {
+                FinishPageTransition();
+                return;
+            }
+            if (v < 0f) v = 0f;
+            pageAlpha = PageFadeStart + (1f - PageFadeStart) * v;
+            pageOffset = (int)Math.Round(PageRisePx * (1f - v));
+            Invalidate();
+        }
+
+        private void FinishPageTransition()
+        {
+            pageTransitioning = false;
+            if (pageTween != null) pageTween.Stop();
+            if (contentHost != null && !contentHost.IsDisposed) contentHost.Visible = true;
+            DisposePageSnapshot();
+            if (!IsDisposed) Invalidate();
+        }
+
+        private void DisposePageSnapshot()
+        {
+            if (pageAttrs != null)
+            {
+                pageAttrs.Dispose();
+                pageAttrs = null;
+            }
+            if (pageSnapshot != null)
+            {
+                pageSnapshot.Dispose();
+                pageSnapshot = null;
+            }
+        }
+
         private void LayoutContent()
         {
             if (contentHost == null) return;
             int width = Math.Max(0, ClientSize.Width - TrackWidth);
             int height = ContentHeight();
-            if (contentHost.Width != width || contentHost.Height != height)
-                contentHost.Size = new Size(width, height);
+            bool sizeChanged = contentHost.Width != width || contentHost.Height != height;
+            // A real resize (or a page rebuild) invalidates the snapshot geometry; end the
+            // fade so the real controls are laid out and painted at the new size right away.
+            // Layout passes caused by toggling contentHost.Visible during the transition do
+            // not change the size and must leave the fade running.
+            if (sizeChanged && pageTransitioning) FinishPageTransition();
+            if (sizeChanged) contentHost.Size = new Size(width, height);
             int max = MaxScroll();
             if (scrollOffset < 0) scrollOffset = 0;
             else if (scrollOffset > max) scrollOffset = max;
@@ -1709,15 +1911,32 @@ namespace LaneReader
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
+            Graphics g = e.Graphics;
+            if (pageTransitioning && pageSnapshot != null && pageAttrs != null)
+                PaintPageSnapshot(g);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
             RectangleF thumb = ThumbRect();
             if (thumb.Width <= 0 || thumb.Height <= 0) return;
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
             Color thumbColor = UiTheme.Lerp(UiTheme.ScrollThumb, UiTheme.ScrollThumbHover, thumbHotAnim);
             UiTheme.FillRound(g, thumb, ThumbThickness / 2f, thumbColor);
             if (thumbHotAnim > 0.01f)
                 UiTheme.DrawRound(g, thumb, ThumbThickness / 2f,
                     Color.FromArgb((int)Math.Round(255f * thumbHotAnim), UiTheme.Accent.R, UiTheme.Accent.G, UiTheme.Accent.B), 1f);
+        }
+
+        /// <summary>Blits the cached page snapshot for the current fade/rise frame.</summary>
+        private void PaintPageSnapshot(Graphics g)
+        {
+            int w = pageSnapshot.Width;
+            int h = pageSnapshot.Height;
+            int destY = pageOffset;
+            int destH = Math.Min(h, ClientSize.Height - destY);
+            if (destH <= 0 || w <= 0) return;
+            if (pageMatrix == null) pageMatrix = new ColorMatrix();
+            pageMatrix.Matrix33 = pageAlpha;
+            pageAttrs.SetColorMatrix(pageMatrix);
+            g.DrawImage(pageSnapshot, new Rectangle(0, destY, w, destH),
+                0, 0, w, destH, GraphicsUnit.Pixel, pageAttrs);
         }
 
         private bool IsOverThumb(Point client)
@@ -1765,6 +1984,9 @@ namespace LaneReader
         {
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
+            // A click on the page area during the 180ms fade ends the fade at once, so the
+            // page is never left ignoring input for the rest of the transition.
+            if (pageTransitioning) FinishPageTransition();
             if (IsOverThumb(e.Location))
             {
                 thumbDragging = true;
@@ -1829,7 +2051,12 @@ namespace LaneReader
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && thumbHotTween != null) thumbHotTween.Dispose();
+            if (disposing)
+            {
+                if (thumbHotTween != null) thumbHotTween.Dispose();
+                if (pageTween != null) pageTween.Dispose();
+                DisposePageSnapshot();
+            }
             base.Dispose(disposing);
         }
     }

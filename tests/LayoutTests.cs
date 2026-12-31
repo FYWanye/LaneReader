@@ -66,6 +66,8 @@ internal static class LayoutTests
         Run("Saved oversized window is clamped into the screen", OversizedWindowIsClampedToScreen);
         Run("Animation curves start, end and overshoot as specified", AnimationCurvesMatchSpec);
         Run("Animations use the shared pump and settle on exact values", AnimationsUseSharedPumpAndSettle);
+        Run("Button press springs with bounded overshoot and cancels", ButtonPressSpringsAndCancels);
+        Run("Page switch fades one snapshot and ends clean", PageSwitchUsesSnapshotFadeAndEndsClean);
         Run("Text-heavy pages use opaque labels and shared cached resources", TextHeavyPagesUseOpaqueLabelsAndSharedResources);
         Console.WriteLine(failures == 0 ? "PASS" : "FAIL: " + failures);
         return failures == 0 ? 0 : 1;
@@ -130,7 +132,23 @@ internal static class LayoutTests
         Assert(index >= 0 && index < navigation.Count, "invalid settings page " + index);
         navigation[index].PerformClick();
         Application.DoEvents();
+        SettlePageTransition(form);
         form.PerformLayout();
+    }
+
+    // The 180ms page fade hides the content host while its snapshot fades, so controls inside
+    // the new page cannot be clicked mid-fade. Tests click them immediately, so settle the
+    // transition first, exactly as a click on the content area would in the running app.
+    private static void SettlePageTransition(SettingsForm form)
+    {
+        FieldInfo cardField = typeof(SettingsForm).GetField("card", BindingFlags.Instance | BindingFlags.NonPublic);
+        object card = cardField == null ? null : cardField.GetValue(form);
+        if (card == null) return;
+        MethodInfo cancel = card.GetType().GetMethod("CancelPageTransition",
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        if (cancel == null) return;
+        cancel.Invoke(card, null);
+        Application.DoEvents();
     }
 
     private static SettingsForm ShowSettingsForm(OverlaySettings settings)
@@ -1399,7 +1417,10 @@ internal static class LayoutTests
         Assert(easing != null, "Easing helper was not found");
         MethodInfo back = easing.GetMethod("EaseOutBack", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
         MethodInfo cubic = easing.GetMethod("EaseOutCubic", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-        Assert(back != null && cubic != null, "easing methods were not found");
+        MethodInfo springSoft = easing.GetMethod("SpringSoft", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        MethodInfo springBack = easing.GetMethod("SpringBack", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        Assert(back != null && cubic != null && springSoft != null && springBack != null,
+            "easing methods were not found");
         Assert((float)cubic.Invoke(null, new object[] { 0f }) == 0f && (float)cubic.Invoke(null, new object[] { 1f }) == 1f,
             "easeOutCubic must start at 0 and end at exactly 1");
         Assert((float)back.Invoke(null, new object[] { 0f }) == 0f && (float)back.Invoke(null, new object[] { 1f }) == 1f,
@@ -1411,6 +1432,35 @@ internal static class LayoutTests
             if (v > peak) peak = v;
         }
         Assert(peak > 1.03f && peak < 1.06f, "easeOutBack overshoot must stay near 4%, got " + peak);
+
+        // Release spring: peaks near 2.0, which makes a 0.96 -> 1.0 release overshoot by 3%-5%.
+        Assert((float)springBack.Invoke(null, new object[] { 0f }) == 0f &&
+               (float)springBack.Invoke(null, new object[] { 1f }) == 1f,
+            "SpringBack must start at 0 and end at exactly 1");
+        float releasePeak = 1f;
+        for (int i = 0; i <= 1000; i++)
+        {
+            float v = (float)springBack.Invoke(null, new object[] { i / 1000f });
+            if (v > releasePeak) releasePeak = v;
+        }
+        Assert(releasePeak > 1.95f && releasePeak < 2.06f,
+            "SpringBack must peak near 2.0, got " + releasePeak);
+        float overshoot = (0.96f + 0.04f * releasePeak) - 1f;
+        Assert(overshoot > 0.03f && overshoot < 0.05f,
+            "button release overshoot must stay between 3% and 5%, got " + overshoot);
+
+        // Switch spring: a light bounce that stays visibly above its target without clipping.
+        Assert((float)springSoft.Invoke(null, new object[] { 0f }) == 0f &&
+               (float)springSoft.Invoke(null, new object[] { 1f }) == 1f,
+            "SpringSoft must start at 0 and end at exactly 1");
+        float switchPeak = 1f;
+        for (int i = 0; i <= 1000; i++)
+        {
+            float v = (float)springSoft.Invoke(null, new object[] { i / 1000f });
+            if (v > switchPeak) switchPeak = v;
+        }
+        Assert(switchPeak > 1.03f && switchPeak < 1.12f,
+            "SpringSoft must give the switch a light bounce, got " + switchPeak);
     }
 
     private static void AnimationsUseSharedPumpAndSettle()
@@ -1497,6 +1547,115 @@ internal static class LayoutTests
         }
     }
 
+    // Pressing a button springs down to 0.96, releasing overshoots by 3%-5% and lands on 1.0;
+    // moving the mouse off the pressed button restores the full scale immediately.
+    private static void ButtonPressSpringsAndCancels()
+    {
+        using (Form host = new Form())
+        {
+            host.ShowInTaskbar = false;
+            host.StartPosition = FormStartPosition.Manual;
+            host.Location = new Point(-32000, -32000);
+            host.Size = new Size(260, 160);
+            ModernButton button = new ModernButton { Text = "应用", Location = new Point(20, 20), Size = new Size(120, 36) };
+            host.Controls.Add(button);
+            host.Show();
+            Application.DoEvents();
+            if (!host.ContainsFocus) { host.Activate(); PumpFor(80); }
+            bool animated = host.ContainsFocus;
+
+            MethodInfo onDown = typeof(Control).GetMethod("OnMouseDown", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo onUp = typeof(Control).GetMethod("OnMouseUp", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo onLeave = typeof(Control).GetMethod("OnMouseLeave", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert(onDown != null && onUp != null && onLeave != null, "mouse override methods were not found");
+            FieldInfo animatorField = typeof(ModernButton).GetField("pressAnimator", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert(animatorField != null, "press animator field was not found");
+            object animator = animatorField.GetValue(button);
+            PropertyInfo scaleProp = animator.GetType().GetProperty("Scale", BindingFlags.Instance | BindingFlags.Public);
+            Assert(scaleProp != null, "press scale property was not found");
+
+            onDown.Invoke(button, new object[] { new MouseEventArgs(MouseButtons.Left, 1, 10, 10, 0) });
+            PumpFor(160);
+            float pressed = (float)scaleProp.GetValue(animator, null);
+            Assert(Math.Abs(pressed - 0.96f) < 0.002f, "pressed button must settle at 0.96, got " + pressed);
+
+            onUp.Invoke(button, new object[] { new MouseEventArgs(MouseButtons.Left, 1, 10, 10, 0) });
+            float peak = pressed;
+            Stopwatch watch = Stopwatch.StartNew();
+            while (watch.ElapsedMilliseconds < 340)
+            {
+                Application.DoEvents();
+                float s = (float)scaleProp.GetValue(animator, null);
+                if (s > peak) peak = s;
+                System.Threading.Thread.Sleep(4);
+            }
+            float settled = (float)scaleProp.GetValue(animator, null);
+            Assert(Math.Abs(settled - 1f) < 0.0001f, "released button must settle exactly on 1.0, got " + settled);
+            if (animated)
+                Assert(peak > 1.03f && peak < 1.05f, "release must overshoot by 3%-5% before settling, got peak " + peak);
+
+            onDown.Invoke(button, new object[] { new MouseEventArgs(MouseButtons.Left, 1, 10, 10, 0) });
+            PumpFor(160);
+            Assert(Math.Abs((float)scaleProp.GetValue(animator, null) - 0.96f) < 0.002f,
+                "second press did not reach 0.96");
+            onLeave.Invoke(button, new object[] { EventArgs.Empty });
+            float restored = (float)scaleProp.GetValue(animator, null);
+            Assert(Math.Abs(restored - 1f) < 0.0001f,
+                "leaving a pressed button must restore scale 1.0 immediately, got " + restored);
+            PumpFor(60);
+            Assert(Math.Abs((float)scaleProp.GetValue(animator, null) - 1f) < 0.0001f,
+                "cancelled press must stay at scale 1.0");
+        }
+    }
+
+    // A page switch fades one snapshot of the new page and never repaints the label tree
+    // per frame; when it settles the snapshot is gone and the content host is back at the
+    // exact scroll offset, still clear of the self-drawn scrollbar strip.
+    private static void PageSwitchUsesSnapshotFadeAndEndsClean()
+    {
+        using (SettingsForm form = ShowSettingsForm(new OverlaySettings()))
+        {
+            ShowSettingsPage(form, 4);
+            PumpFor(320);
+            FieldInfo cardField = typeof(SettingsForm).GetField("card", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert(cardField != null, "settings scroll panel field was not found");
+            object card = cardField.GetValue(form);
+            Type cardType = card.GetType();
+            FieldInfo hostField = cardType.GetField("contentHost", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo offsetField = cardType.GetField("scrollOffset", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo transitioningField = cardType.GetField("pageTransitioning", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo snapshotField = cardType.GetField("pageSnapshot", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo begin = cardType.GetMethod("BeginPageTransition", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            Assert(hostField != null && offsetField != null && transitioningField != null &&
+                   snapshotField != null && begin != null, "page transition members were not found");
+            Panel contentHost = (Panel)hostField.GetValue(card);
+            Assert(!(bool)transitioningField.GetValue(card), "page transition must have settled");
+            Assert(snapshotField.GetValue(card) == null, "page transition must dispose its snapshot");
+            Assert(contentHost.Visible, "content host must be visible after switching pages");
+            int offset = (int)offsetField.GetValue(card);
+            Assert(contentHost.Top == -offset, "content host must sit at the plain scroll offset after the fade");
+
+            if (!form.ContainsFocus) { form.Activate(); PumpFor(80); }
+            if (form.ContainsFocus)
+            {
+                begin.Invoke(card, null);
+                Assert((bool)transitioningField.GetValue(card), "page transition did not start");
+                Assert(!contentHost.Visible, "content host must stay hidden while the snapshot fades");
+                Bitmap snapshot = snapshotField.GetValue(card) as Bitmap;
+                Assert(snapshot != null, "page transition snapshot was not captured");
+                Assert(snapshot.Width == contentHost.Width,
+                    "snapshot must cover the content area only, never the scrollbar strip");
+                Assert(snapshot.Height <= contentHost.Height && snapshot.Height <= ((Control)card).ClientSize.Height,
+                    "snapshot must stay inside the visible content viewport");
+                PumpFor(320);
+                Assert(!(bool)transitioningField.GetValue(card), "page transition did not finish");
+                Assert(snapshotField.GetValue(card) == null, "snapshot must be disposed after the transition");
+                Assert(contentHost.Visible, "content host must come back after the transition");
+                Assert(contentHost.Top == -offset, "content host must not drift after the fade");
+            }
+        }
+    }
+
     // Text-heavy pages must not rebuild or re-measure their labels on every animation frame.
     private static void TextHeavyPagesUseOpaqueLabelsAndSharedResources()
     {
@@ -1519,7 +1678,7 @@ internal static class LayoutTests
         Assert(ReferenceEquals(penA, penB), "GetPen must reuse one cached pen instance");
 
         Assert(typeof(SettingsForm).GetField("pageSlide", BindingFlags.Instance | BindingFlags.NonPublic) == null,
-            "page switching must not slide or dim the whole content with a per-frame tween");
+            "page switching must not slide or dim the whole content tree with a per-frame control tween");
 
         using (SettingsForm form = ShowSettingsForm(new OverlaySettings()))
         {
