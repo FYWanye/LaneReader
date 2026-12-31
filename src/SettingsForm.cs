@@ -957,79 +957,89 @@ namespace LaneReader
 
         private void BuildAbout()
         {
-            var about = Card(0, 520);
-            Head(about, "关于");
-
-            TableLayoutPanel body = new TableLayoutPanel
-            {
-                Location = new Point(18, 42),
-                Size = new Size(about.ClientSize.Width - 36, about.ClientSize.Height - 42 - CardBottomPad),
-                ColumnCount = 1,
-                RowCount = 0,
-                BackColor = UiTheme.Card,
-                Margin = Padding.Empty,
-                Padding = Padding.Empty
-            };
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-
-            AddAboutRow(body, "LaneReader", UiTheme.MakeFont(16f, FontStyle.Bold), UiTheme.Text, 32, 6);
-            AddAboutRow(body, "版本 " + AppVersion + "  ·  作者 " + AppAuthor, baseFont, UiTheme.TextSecondary, 22, 14);
-            AddAboutRow(body,
-                "LaneReader 是《冰与火之舞》(A Dance of Fire and Ice) 的读谱悬浮窗。进入关卡后，它会实时读取谱面与歌曲时钟，把后续音符与落键提示叠加显示在屏幕上。你可以导入 osu! 皮肤自定义外观，也可以调节透明度、下落速度与排键手法等参数。",
-                baseFont, UiTheme.Text, 60, 16);
-            AddAboutRow(body, "主要功能", headFont, UiTheme.Text, 24, 8);
-            AddAboutRow(body,
+            int w = AvailableCardWidth() - 36;
+            int y = 42;
+            Font appFont = UiTheme.MakeFont(16f, FontStyle.Bold);
+            string intro =
+                "LaneReader 是《冰与火之舞》(A Dance of Fire and Ice) 的读谱悬浮窗。进入关卡后，它会实时读取谱面与歌曲时钟，把后续音符与落键提示叠加显示在屏幕上。你可以导入 osu! 皮肤自定义外观，也可以调节透明度、下落速度与排键手法等参数。";
+            string features =
                 "通过游戏内共享内存实时读取谱面与歌曲时钟，进入关卡后自动显示后续音符与排键提示，无需手动选谱。\n" +
                 "在内存读取不可用时自动回退：扫描游戏进程定位当前 .adofai 谱面，结合磁盘谱面与只读时钟继续同步显示。\n" +
                 "提供指法、时间重置、分手三种排键手法，并可调节内轮优先、轮指窗口、双押合并与音符提前量。\n" +
                 "支持导入 osu! 皮肤（.osk / PNG）并自动配色，音符样式、判定线、文字与透明度均可自定义。\n" +
-                "内置 FrostBeat 补丁的一键安装与修复，自动完成游戏内读取模块的部署与升级。",
-                baseFont, UiTheme.TextSecondary, 110, 16);
-            AddAboutRow(body, "开源许可", headFont, UiTheme.Text, 24, 8);
-            AddAboutRow(body,
-                "本软件以 MIT 许可证开源：允许任何人自由使用、复制、修改、合并、发布与再许可，仅需保留版权与许可声明。",
-                baseFont, UiTheme.TextSecondary, 44, 16);
-            AddAboutRow(body, "项目链接", headFont, UiTheme.Text, 24, 8);
+                "内置 FrostBeat 补丁的一键安装与修复，自动完成游戏内读取模块的部署与升级。";
+            string license =
+                "本软件以 MIT 许可证开源：允许任何人自由使用、复制、修改、合并、发布与再许可，仅需保留版权与许可声明。";
+            string thanks =
+                "感谢冰与火之舞与 osu! 社区的谱面、皮肤与模组生态，以及所有为读谱体验提供反馈的玩家。";
+
+            // 先按卡片可用宽度量出每段换行后的高度，卡片高度随内容增长，避免文字被裁切。
+            int contentBottom = y
+                + MeasureAbout("LaneReader", appFont, w) + 6
+                + MeasureAbout("版本 " + AppVersion + "  ·  作者 " + AppAuthor, baseFont, w) + 14
+                + MeasureAbout(intro, baseFont, w) + 16
+                + MeasureAbout("主要功能", headFont, w) + 8
+                + MeasureAbout(features, baseFont, w) + 16
+                + MeasureAbout("开源许可", headFont, w) + 8
+                + MeasureAbout(license, baseFont, w) + 16
+                + MeasureAbout("项目链接", headFont, w) + 8
+                + MeasureAbout(ProjectUrl, baseFont, w) + 8
+                + MeasureAbout("致谢", headFont, w) + 8
+                + MeasureAbout(thanks, baseFont, w) + 4;
+
+            var about = Card(0, contentBottom);
+            Head(about, "关于");
+
+            y = AddAboutText(about, "LaneReader", appFont, UiTheme.Text, w, y, 6);
+            y = AddAboutText(about, "版本 " + AppVersion + "  ·  作者 " + AppAuthor, baseFont, UiTheme.TextSecondary, w, y, 14);
+            y = AddAboutText(about, intro, baseFont, UiTheme.Text, w, y, 16);
+            y = AddAboutText(about, "主要功能", headFont, UiTheme.Text, w, y, 8);
+            y = AddAboutText(about, features, baseFont, UiTheme.TextSecondary, w, y, 16);
+            y = AddAboutText(about, "开源许可", headFont, UiTheme.Text, w, y, 8);
+            y = AddAboutText(about, license, baseFont, UiTheme.TextSecondary, w, y, 16);
+            y = AddAboutText(about, "项目链接", headFont, UiTheme.Text, w, y, 8);
 
             var link = new LinkLabel
             {
-                Text = ProjectUrl, AutoSize = false, Dock = DockStyle.Fill,
+                Text = ProjectUrl, AutoSize = true,
+                Location = new Point(18, y),
                 Font = baseFont, LinkColor = UiTheme.Accent,
                 ActiveLinkColor = UiTheme.AccentHover,
                 VisitedLinkColor = UiTheme.Accent,
-                BackColor = UiTheme.Card,
-                Margin = Padding.Empty, Padding = new Padding(0, 0, 0, 8)
+                BackColor = UiTheme.Card
             };
             link.LinkClicked += delegate(object sender, LinkLabelLinkClickedEventArgs e)
             {
                 try { Process.Start(ProjectUrl); }
                 catch { }
             };
-            body.RowCount++;
-            body.RowStyles.Add(new RowStyle(SizeType.Absolute, 22f));
-            body.Controls.Add(link, 0, body.RowCount - 1);
+            about.Controls.Add(link);
+            y += link.Height + 8;
 
-            AddAboutRow(body, "致谢", headFont, UiTheme.Text, 24, 8);
-            AddAboutRow(body,
-                "感谢冰与火之舞与 osu! 社区的谱面、皮肤与模组生态，以及所有为读谱体验提供反馈的玩家。",
-                baseFont, UiTheme.TextSecondary, 44, 4);
+            y = AddAboutText(about, "致谢", headFont, UiTheme.Text, w, y, 8);
+            AddAboutText(about, thanks, baseFont, UiTheme.TextSecondary, w, y, 4);
 
-            about.Controls.Add(body);
             card.Content.Controls.Add(about);
         }
 
-        private static void AddAboutRow(TableLayoutPanel body, string text, Font font, Color color, int height, int bottomPad)
+        private static int AddAboutText(Panel card, string text, Font font, Color color, int width, int y, int gapAfter)
         {
+            int h = MeasureAbout(text, font, width);
             var label = new Label
             {
-                Text = text, AutoSize = false, Dock = DockStyle.Fill,
+                Text = text, AutoSize = false,
+                Location = new Point(18, y), Size = new Size(width, h),
                 ForeColor = color, BackColor = UiTheme.Card,
-                Font = font, TextAlign = ContentAlignment.TopLeft,
-                Margin = Padding.Empty, Padding = new Padding(0, 0, 0, bottomPad)
+                Font = font, TextAlign = ContentAlignment.TopLeft
             };
-            body.RowCount++;
-            body.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
-            body.Controls.Add(label, 0, body.RowCount - 1);
+            card.Controls.Add(label);
+            return y + h + gapAfter;
+        }
+
+        private static int MeasureAbout(string text, Font font, int width)
+        {
+            Size s = TextRenderer.MeasureText(text, font, new Size(width, int.MaxValue), TextFormatFlags.WordBreak);
+            return s.Height + 4;
         }
 
         // ------------------------------------------------------------ readback
