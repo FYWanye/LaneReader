@@ -64,6 +64,8 @@ internal static class LayoutTests
         Run("Chart titles have rich-text markup stripped", TitlesAreCleanedBeforeDisplay);
         Run("Garbled lane labels fall back to DFJK", GarbledLaneLabelsFallBackToDefault);
         Run("Saved oversized window is clamped into the screen", OversizedWindowIsClampedToScreen);
+        Run("Animation curves start, end and overshoot as specified", AnimationCurvesMatchSpec);
+        Run("Animations use the shared pump and settle on exact values", AnimationsUseSharedPumpAndSettle);
         Console.WriteLine(failures == 0 ? "PASS" : "FAIL: " + failures);
         return failures == 0 ? 0 : 1;
     }
@@ -1387,6 +1389,120 @@ internal static class LayoutTests
             Assert(width.Value == before + width.Increment, "Up key did not step the value: " + width.Value);
             keyDown.Invoke(width, new object[] { new KeyEventArgs(Keys.Down) });
             Assert(width.Value == before, "Down key did not step the value back: " + width.Value);
+        }
+    }
+
+    private static void AnimationCurvesMatchSpec()
+    {
+        Type easing = typeof(ModernButton).Assembly.GetType("LaneReader.Easing");
+        Assert(easing != null, "Easing helper was not found");
+        MethodInfo back = easing.GetMethod("EaseOutBack", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        MethodInfo cubic = easing.GetMethod("EaseOutCubic", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        Assert(back != null && cubic != null, "easing methods were not found");
+        Assert((float)cubic.Invoke(null, new object[] { 0f }) == 0f && (float)cubic.Invoke(null, new object[] { 1f }) == 1f,
+            "easeOutCubic must start at 0 and end at exactly 1");
+        Assert((float)back.Invoke(null, new object[] { 0f }) == 0f && (float)back.Invoke(null, new object[] { 1f }) == 1f,
+            "easeOutBack must start at 0 and end at exactly 1");
+        float peak = 1f;
+        for (int i = 0; i <= 1000; i++)
+        {
+            float v = (float)back.Invoke(null, new object[] { i / 1000f });
+            if (v > peak) peak = v;
+        }
+        Assert(peak > 1.03f && peak < 1.06f, "easeOutBack overshoot must stay near 4%, got " + peak);
+    }
+
+    private static void AnimationsUseSharedPumpAndSettle()
+    {
+        Assembly exe = typeof(ModernButton).Assembly;
+        Assert(exe.GetType("LaneReader.TransitionLayer") == null,
+            "the full-window transition overlay must not come back");
+        Type sidebar = exe.GetType("LaneReader.SidebarPanel");
+        Type scroll = exe.GetType("LaneReader.ThemedScrollPanel");
+        Assert(sidebar != null && scroll != null, "sidebar / themed scroll panel types were not found");
+        Type[] animated = new Type[]
+        {
+            typeof(ModernCheckBox), typeof(ModernButton), typeof(NavButton),
+            typeof(FieldBox), typeof(ModernComboBox), sidebar, scroll
+        };
+        foreach (Type type in animated)
+        {
+            foreach (FieldInfo field in type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public))
+            {
+                Assert(field.FieldType != typeof(System.Windows.Forms.Timer),
+                    type.Name + " must not own a per-control Timer (" + field.Name + ")");
+            }
+        }
+
+        // Rapid toggles must interpolate from the current position and land exactly on target.
+        using (Form host = new Form())
+        {
+            host.ShowInTaskbar = false;
+            host.StartPosition = FormStartPosition.Manual;
+            host.Location = new Point(-32000, -32000);
+            host.Size = new Size(240, 160);
+            ModernCheckBox toggle = new ModernCheckBox { Location = new Point(20, 20), Size = new Size(80, 26) };
+            host.Controls.Add(toggle);
+            host.Show();
+            Application.DoEvents();
+            toggle.Checked = true;
+            Application.DoEvents();
+            toggle.Checked = false;
+            Application.DoEvents();
+            toggle.Checked = true;
+            PumpFor(320);
+            FieldInfo animField = typeof(ModernCheckBox).GetField("anim", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert(animField != null, "switch animation value field was not found");
+            float anim = (float)animField.GetValue(toggle);
+            Assert(toggle.Checked && anim == 1f, "rapid toggles must settle exactly on the final state, anim=" + anim);
+            toggle.Checked = false;
+            PumpFor(320);
+            anim = (float)animField.GetValue(toggle);
+            Assert(!toggle.Checked && anim == 0f, "switch must settle back to exactly 0, anim=" + anim);
+        }
+
+        // The sidebar indicator and the content slide must both end exactly on their targets.
+        using (SettingsForm form = ShowSettingsForm(new OverlaySettings()))
+        {
+            List<Button> navigation = FindNavigation(form);
+            navigation[2].PerformClick();
+            PumpFor(320);
+            Panel side = null;
+            foreach (Control control in DescendantsAndSelf(form))
+            {
+                if (control.GetType().Name == "SidebarPanel") { side = control as Panel; break; }
+            }
+            Assert(side != null, "sidebar indicator panel was not found");
+            FieldInfo currentField = side.GetType().GetField("indicator", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo targetField = side.GetType().GetField("indicatorTo", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert(currentField != null && targetField != null, "sidebar indicator fields were not found");
+            RectangleF current = (RectangleF)currentField.GetValue(side);
+            RectangleF target = (RectangleF)targetField.GetValue(side);
+            Assert(Math.Abs(current.X - target.X) < 0.01f && Math.Abs(current.Y - target.Y) < 0.01f,
+                "sidebar indicator did not settle on the selected item");
+
+            navigation[4].PerformClick();
+            PumpFor(320);
+            FieldInfo cardField = typeof(SettingsForm).GetField("card", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert(cardField != null, "settings scroll panel field was not found");
+            object cardObject = cardField.GetValue(form);
+            FieldInfo hostField = cardObject.GetType().GetField("contentHost", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo offsetField = cardObject.GetType().GetField("scrollOffset", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert(hostField != null && offsetField != null, "content host fields were not found");
+            Panel contentHost = (Panel)hostField.GetValue(cardObject);
+            int offset = (int)offsetField.GetValue(cardObject);
+            Assert(contentHost.Top == -offset,
+                "content slide must settle exactly on the plain scroll position: top=" + contentHost.Top + " offset=" + offset);
+        }
+    }
+
+    private static void PumpFor(int milliseconds)
+    {
+        Stopwatch watch = Stopwatch.StartNew();
+        while (watch.ElapsedMilliseconds < milliseconds)
+        {
+            Application.DoEvents();
+            System.Threading.Thread.Sleep(5);
         }
     }
 

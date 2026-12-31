@@ -13,11 +13,13 @@ namespace LaneReader
     /// Fluent-style settings. Edits stay in a private working copy until 应用; 取消 never
     /// writes to the caller. Persistence remains the Applied subscriber's responsibility.
     ///
-    /// Section switches run through a shared-container transition: the clicked nav pill
-    /// grows into the content card (300ms easeOutCubic) while the old page crossfades into
-    /// the new one, all painted in one full-client overlay. Cards collapse with a soft
-    /// easeOutBack bounce (about 5% overshoot). Every animation only advances a float and
-    /// invalidates; no controls are created or destroyed while animating.
+    /// Section switches keep the page structure static and animate only the transition:
+    /// the content container slides 8px upward while settling (180ms easeOutCubic), the
+    /// page title fades in (120ms), and the sidebar selection pill glides between entries
+    /// (220ms easeOutBack, about 4% overshoot). All of them run on the single shared
+    /// AnimationPump and always end on exact final values. The content scroll is not
+    /// touched here: dragging the scrollbar still moves ContentHost directly at 1:1 with no
+    /// easing or delay.
     /// </summary>
     public sealed class SettingsForm : Form
     {
@@ -31,9 +33,11 @@ namespace LaneReader
         private readonly OverlaySettings cfg;
         private readonly OverlaySettings target;
         private readonly ThemedScrollPanel card = new ThemedScrollPanel();
-        private readonly Panel navPanel;
+        private readonly SidebarPanel navPanel;
         private readonly Button[] nav = new Button[5];
         private readonly Label pageTitle = new Label { Tag = "pageTitle" };
+        private readonly FloatTween pageTitleFade;
+        private readonly FloatTween pageSlide;
         private int currentSection = -1;
         private readonly List<string> errors = new List<string>();
         private Control firstBad;
@@ -44,29 +48,19 @@ namespace LaneReader
         private Label skinInfo;
         private SkinSwatch skinSwatch;
         private int skinGeneration;
-
-        // ---- shared-container page transition ----
-        private readonly TransitionLayer transitionLayer;
-        private readonly Stopwatch transitionClock = new Stopwatch();
-        private readonly MethodInvoker transitionFrame;
-        private bool transitioning;
         private Control[] currentCards = new Control[0];
-        private Control[] pendingCards = new Control[0];
 
         private const int NavW = 172;
         private const int CardMargin = 24;
         private const int CardGap = 14;
         private const int CardBottomPad = 14;   // matches the 14px card corner radius
         private const int RowHeight = 56;
-        private const int ExpandMs = 300;
-        private const int WM_PRINT = 0x0317;
-        private const int PRF_CLIENT = 0x4, PRF_CHILDREN = 0x10, PRF_ERASEBKGND = 0x8;
+        private const int PageTransitionMs = 180;
+        private const int PageTitleFadeMs = 120;
+        private const int PageSlideDistance = 8;
         private const string BuiltInSkinText = "内置蓝白  ·  左手蓝色 / 右手白色";
         private static readonly Color Bg = UiTheme.Bg;
         private static readonly Color CardBg = UiTheme.Card;
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int attributeValue, int attributeSize);
@@ -131,24 +125,7 @@ namespace LaneReader
             card.Dock = DockStyle.Fill;
             card.BackColor = Bg;
             card.Content.Tag = "settingsContent";
-            card.Resize += delegate
-            {
-                LayoutCards();
-                UpdateOverlayCover();
-                if (!transitioning) return;
-                // A vertical scrollbar appeared or disappeared (or the panel resized):
-                // re-measure the destination rectangle and refresh the target snapshot so
-                // the final frame keeps matching the real tree 1:1.
-                transitionLayer.SetDestRect(CardClientRect());
-                transitionLayer.SetFrame(Snapshot(card));
-                transitionLayer.Invalidate();
-            };
-            card.Scroll += delegate
-            {
-                if (!transitioning) return;
-                transitionLayer.SetFrame(Snapshot(card));
-                transitionLayer.Invalidate();
-            };
+            card.Resize += delegate { LayoutCards(); };
             Controls.Add(card);
 
             var top = new Panel { Dock = DockStyle.Top, Height = 80, BackColor = Bg };
@@ -159,6 +136,19 @@ namespace LaneReader
             pageTitle.BackColor = Bg;
             top.Controls.Add(pageTitle);
             Controls.Add(top);
+
+            pageTitleFade = new FloatTween(pageTitle, PageTitleFadeMs, delegate(float v)
+            {
+                pageTitle.ForeColor = UiTheme.Lerp(UiTheme.TextSecondary, UiTheme.Text, v);
+            });
+            pageTitleFade.Set(1f);
+            pageSlide = new FloatTween(card, PageTransitionMs, delegate(float v)
+            {
+                if (card == null || card.IsDisposed || card.Content == null) return;
+                card.Content.Top = -card.ScrollOffset + (int)Math.Round(PageSlideDistance * v);
+                card.InvalidateViewport();
+            });
+            pageSlide.Set(0f);
 
             var bottom = new Panel { Dock = DockStyle.Bottom, Height = 72, BackColor = Bg };
             var apply = new ModernButton
@@ -197,7 +187,7 @@ namespace LaneReader
             apply.Location = new Point(bottom.Width - 88 - 108 - CardMargin - 10, 18);
             Controls.Add(bottom);
 
-            navPanel = new Panel
+            navPanel = new SidebarPanel
             {
                 Dock = DockStyle.Left, Width = NavW, BackColor = UiTheme.Sidebar,
                 Padding = new Padding(16, 0, 16, 0)
@@ -224,23 +214,11 @@ namespace LaneReader
             header.Controls.Add(appKind);
             navPanel.Controls.Add(header);
             Controls.Add(navPanel);
-
-            transitionLayer = new TransitionLayer();
-            Controls.Add(transitionLayer);
-            UpdateOverlayCover();
-            Resize += delegate
+            navPanel.Layout += delegate
             {
-                UpdateOverlayCover();
-                if (!transitioning) return;
-                // The real tree is laid out to its final size before the transition ends;
-                // refresh both snapshots so the final frame still matches it 1:1.
-                LayoutCards();
-                transitionLayer.ReplaceFrames(SnapshotClient(), Snapshot(card));
-                transitionLayer.Invalidate();
+                if (navPanel != null && !navPanel.IsAnimating) MoveNavIndicator(currentSection, false);
             };
-            transitionLayer.BringToFront();
-            transitionLayer.MouseClicked += delegate(Point p) { OnTransitionMouse(p); };
-            transitionFrame = delegate { TransitionFrame(); };
+
 
             ShowSection(0);
         }
@@ -263,43 +241,30 @@ namespace LaneReader
         private void ShowSection(int idx)
         {
             if (idx < 0 || idx >= nav.Length) return;
-            if (idx == currentSection && !transitioning) return;
-            if (idx == currentSection && transitioning) return;
+            if (idx == currentSection) return;
             if (currentSection >= 0 && !ReadAll()) { ReportErrors(); return; }
 
-            // Update the chrome (title + nav selection) BEFORE any snapshot is taken, so
-            // both the snapshots and the real control tree agree on the selected state.
+            // Animate only on a real, visible switch between two pages. The very first page
+            // built in the constructor snaps into place before the form is shown.
+            bool animate = Visible && IsHandleCreated && currentSection >= 0;
             skinGeneration++;
             currentSection = idx;
             pageTitle.Text = SectionName(idx);
+            pageTitleFade.Set(0f);
+            if (animate) pageTitleFade.To(1f);
+            else pageTitleFade.Set(1f);
             for (int i = 0; i < nav.Length; i++)
             {
                 NavButton nb = nav[i] as NavButton;
                 if (nb != null) nb.Selected = i == idx;
             }
+            MoveNavIndicator(idx, animate);
 
-            // The moving container must end as the exact square of the content panel, so
-            // the destination radius is zero: no rounded corner or border can remain on
-            // the last frame.
-            Rectangle fromRect = NavButtonRect(idx);
-            Rectangle toRect = CardClientRect();   // start value; refreshed after layout below
-            Bitmap baseFrame = transitioning
-                ? transitionLayer.CaptureCompositeOn(SnapshotClient())
-                : SnapshotClient();
-
-            // Show the overlay with the old frame before mutating anything below it.
-            transitionLayer.Begin(baseFrame, null, fromRect, toRect, 8f, 0f);
-
-            if (transitioning)
-            {
-                DisposeCards(pendingCards);
-                pendingCards = new Control[0];
-            }
-            else
-            {
-                DisposeCards(currentCards);
-                currentCards = new Control[0];
-            }
+            // The old page is replaced synchronously before the next paint, so the real
+            // control tree is always the finished new page; only the short slide/fade
+            // above shows the change.
+            DisposeCards(currentCards);
+            currentCards = new Control[0];
 
             card.SuspendLayout();
             card.ScrollTo(0);
@@ -313,105 +278,44 @@ namespace LaneReader
             }
             LayoutCards();
             card.ResumeLayout();
-
-            // Capture the finished page once. The new controls stay visible underneath:
-            // the opaque transition layer covers them, so keyboard/mouse/tests still reach
-            // real controls and PerformClick works while the animation runs.
-            pendingCards = CardList();
+            currentCards = CardList();
             card.PerformLayout();
-            // The new page may have toggled the vertical scrollbar: the destination
-            // rectangle must be measured AFTER this page's layout, or the last frame
-            // would end on the previous page's client width.
-            UpdateOverlayCover();
-            transitionLayer.SetDestRect(CardClientRect());
-            transitionLayer.SetFrame(Snapshot(card));
 
-            transitioning = true;
-            transitionClock.Restart();
-            AnimationPump.Register(this, transitionFrame);
-        }
-
-        /// <summary>
-        /// The overlay never covers the card's vertical scrollbar strip: the real
-        /// scrollbar stays visible for the whole animation, so the handoff has no
-        /// scrollbar "pop in" to hide. The strip is static chrome, so leaving it
-        /// uncovered changes nothing else.
-        /// </summary>
-        private void UpdateOverlayCover()
-        {
-            if (transitionLayer == null || transitionLayer.IsDisposed) return;
-            int strip = card.Bounds.Width - card.ClientSize.Width;
-            if (strip < 0) strip = 0;
-            int coverWidth = Math.Max(1, ClientSize.Width - strip);
-            transitionLayer.Bounds = new Rectangle(0, 0, coverWidth, ClientSize.Height);
-        }
-
-        /// <summary>
-        /// Frame driver for the page transition. Progress is computed from the real
-        /// elapsed time of a Stopwatch; the frames are delivered by the high-frequency
-        /// AnimationPump (1ms-resolution wait posting to the UI thread), so a delayed or
-        /// coalesced message can never accumulate lag.
-        /// </summary>
-        private void TransitionFrame()
-        {
-            if (!transitioning)
+            if (animate)
             {
-                AnimationPump.Unregister(transitionFrame);
-                return;
+                // Begin 8px lower and settle upward; the last frame writes the exact plain
+                // scroll position (top = -scrollOffset), so nothing is left mid-flight.
+                pageSlide.Set(1f);
+                pageSlide.To(0f);
             }
-            float t = transitionClock.ElapsedMilliseconds / (float)ExpandMs;
-            if (t >= 1f) CompleteTransition();
-            else transitionLayer.SetProgress(t);
-        }
-
-        private void CompleteTransition()
-        {
-            if (!transitioning) return;
-            // Paint the exact final frame (full repaint, 1:1 target page inside the true
-            // content rectangle) while the overlay still covers everything.
-            transitionLayer.SetProgress(1f);
-            transitionLayer.Invalidate();
-            transitionLayer.Update();
-            // Paint the real control tree to its final state underneath, in the same
-            // UI-thread call: when the overlay is removed one line below, the revealed
-            // pixels are already identical - there is no async repaint left to flash.
-            PaintTreeNow(this);
-            currentCards = pendingCards;
-            pendingCards = new Control[0];
-            transitionLayer.Finish();
-            transitioning = false;
-            AnimationPump.Unregister(transitionFrame);
-        }
-
-        /// <summary>
-        /// Synchronously paints every visible control that has an update region (Update()
-        /// sends WM_PAINT directly, bypassing the queue). It is a no-op for already-painted
-        /// controls, so the handoff costs only the pages' first paint, still hidden.
-        /// </summary>
-        private static void PaintTreeNow(Control root)
-        {
-            if (root == null || root.IsDisposed || !root.Visible) return;
-            if (root.IsHandleCreated) root.Update();
-            foreach (Control child in root.Controls) PaintTreeNow(child);
-        }
-
-        /// <summary>
-        /// The transition layer absorbs all mouse input while it covers the client, so the
-        /// covered control tree neither repaints under the cursor nor reacts to accidental
-        /// clicks. Clicks on a navigation pill still interrupt the animation.
-        /// </summary>
-        private void OnTransitionMouse(Point p)
-        {
-            if (!transitioning || navPanel == null) return;
-            Point navPoint = navPanel.PointToClient(transitionLayer.PointToScreen(p));
-            foreach (Button b in nav)
+            else
             {
-                if (b != null && !b.IsDisposed && b.Bounds.Contains(navPoint))
-                {
-                    b.PerformClick();
-                    return;
-                }
+                pageSlide.Set(0f);
+                card.InvalidateViewport();
             }
+        }
+
+        /// <summary>Places the sidebar selection pill on the nav entry, optionally gliding there.</summary>
+        private void MoveNavIndicator(int idx, bool animate)
+        {
+            if (navPanel == null || navPanel.IsDisposed) return;
+            if (idx < 0 || idx >= nav.Length) return;
+            NavButton b = nav[idx] as NavButton;
+            if (b == null || b.IsDisposed || b.Width <= 0 || b.Height <= 0) return;
+            navPanel.MoveIndicator(new Rectangle(b.Left + 2, b.Top + 2,
+                Math.Max(1, b.Width - 4), Math.Max(1, b.Height - 4)), animate);
+        }
+
+        protected override void OnLayout(LayoutEventArgs levent)
+        {
+            base.OnLayout(levent);
+            if (navPanel != null && !navPanel.IsAnimating) MoveNavIndicator(currentSection, false);
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            MoveNavIndicator(currentSection, false);
         }
 
         private Control[] CardList()
@@ -437,100 +341,6 @@ namespace LaneReader
         private Rectangle CardClientRect()
         {
             return RectangleToClient(card.RectangleToScreen(card.ClientRectangle));
-        }
-
-        /// <summary>
-        /// Client-area snapshot of the content panel into an opaque 32bpp RGB bitmap:
-        /// GDI text keeps ClearType on RGB surfaces (it degrades to grayscale on alpha
-        /// surfaces), matching the live screen rendering as closely as a memory DC can.
-        /// </summary>
-        private static Bitmap Snapshot(Control control)
-        {
-            int w = Math.Max(1, control.ClientSize.Width);
-            int h = Math.Max(1, control.ClientSize.Height);
-            Bitmap bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
-            try
-            {
-                if (!control.IsHandleCreated) control.CreateControl();
-                using (Graphics g = Graphics.FromImage(bmp))
-                {
-                    g.Clear(UiTheme.Bg);
-                    IntPtr hdc = g.GetHdc();
-                    try
-                    {
-                        SendMessage(control.Handle, WM_PRINT, hdc,
-                            new IntPtr(PRF_CLIENT | PRF_CHILDREN | PRF_ERASEBKGND));
-                    }
-                    finally
-                    {
-                        g.ReleaseHdc(hdc);
-                    }
-                }
-            }
-            catch
-            {
-                using (Graphics g = Graphics.FromImage(bmp))
-                    g.Clear(UiTheme.Bg);
-            }
-            return bmp;
-        }
-
-        /// <summary>
-        /// Client-area-only snapshot assembled from the direct children: a single WM_PRINT
-        /// on the form misplaces the scrollable content panel (title-bar offset), and
-        /// DrawToBitmap includes the window frame. Each child is printed on its own and
-        /// blitted at its real location, so the base frame matches the screen exactly.
-        /// </summary>
-        private Bitmap SnapshotClient()
-        {
-            int w = Math.Max(1, ClientSize.Width);
-            int h = Math.Max(1, ClientSize.Height);
-            Bitmap bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
-            try
-            {
-                if (!IsHandleCreated) CreateControl();
-                using (Graphics g = Graphics.FromImage(bmp))
-                {
-                    g.Clear(UiTheme.Bg);
-                    foreach (Control child in Controls)
-                    {
-                        if (child == null || !child.Visible) continue;
-                        if (child is TransitionLayer) continue;
-                        PrintChild(g, child);
-                    }
-                }
-            }
-            catch
-            {
-                using (Graphics g = Graphics.FromImage(bmp))
-                    g.Clear(UiTheme.Bg);
-            }
-            return bmp;
-        }
-
-        private void PrintChild(Graphics target, Control child)
-        {
-            Rectangle r = child.Bounds;
-            if (r.Width <= 0 || r.Height <= 0 || !child.IsHandleCreated) return;
-            using (Bitmap tmp = new Bitmap(r.Width, r.Height,
-                System.Drawing.Imaging.PixelFormat.Format32bppRgb))
-            {
-                using (Graphics g = Graphics.FromImage(tmp))
-                {
-                    g.Clear(UiTheme.Bg);
-                    IntPtr hdc = g.GetHdc();
-                    try
-                    {
-                        SendMessage(child.Handle, WM_PRINT, hdc,
-                            new IntPtr(PRF_CLIENT | PRF_CHILDREN | PRF_ERASEBKGND));
-                    }
-                    finally
-                    {
-                        g.ReleaseHdc(hdc);
-                    }
-                }
-                target.DrawImageUnscaled(tmp, r.X, r.Y);
-            }
         }
 
         // ------------------------------------------------------------ layout helpers
@@ -1183,7 +993,8 @@ namespace LaneReader
         {
             if (disposing)
             {
-                AnimationPump.Unregister(transitionFrame);
+                if (pageTitleFade != null) pageTitleFade.Dispose();
+                if (pageSlide != null) pageSlide.Dispose();
                 if (headFont != null) { headFont.Dispose(); headFont = null; }
                 if (titleFont != null) { titleFont.Dispose(); titleFont = null; }
                 if (brandFont != null) { brandFont.Dispose(); brandFont = null; }

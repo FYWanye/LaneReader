@@ -125,33 +125,45 @@ namespace LaneReader
 
         /// <summary>
         /// easeOutBack with a reduced overshoot coefficient: the curve peaks at about
-        /// +4.8% and briefly dips to -1.6%, keeping the card bounce subtle.
+        /// +4.1% around t = 0.66 and then settles to exactly 1, keeping the glide subtle.
         /// </summary>
         public static float EaseOutBack(float t)
         {
             if (t <= 0f) return 0f;
             if (t >= 1f) return 1f;
-            const float c1 = 1.45f;
+            const float c1 = 1.05f;
             float u = t - 1f;
             return 1f + (c1 + 1f) * u * u * u + c1 * u * u;
         }
     }
 
     /// <summary>
-    /// High-frequency animation driver. A single background thread waits with 1ms
-    /// resolution (timeBeginPeriod) and posts one UI-thread tick at a time while at least
-    /// one subscriber is registered. Subscribers compute their progress from a Stopwatch,
-    /// never from a per-tick increment, so a delayed message loop can never accumulate
-    /// lag. Application.Idle is not used: it only fires a few times after the queue
-    /// drains and cannot drive a smooth 300ms transition.
+    /// Shared 60fps animation driver. One background thread posts a single UI-thread tick at
+    /// a time (~15ms cadence) while any frame is registered. Every animation computes its
+    /// progress from a Stopwatch timestamp, never from a per-tick increment, so a delayed
+    /// message loop cannot accumulate lag, and every UI transition shares this one pump
+    /// instead of creating a Timer per control.
     /// </summary>
     internal static class AnimationPump
     {
+        private sealed class Entry
+        {
+            public Control Owner;
+            public MethodInvoker Frame;
+        }
+
+        private const int FrameIntervalMs = 15;
         private static readonly object Sync = new object();
-        private static readonly List<MethodInvoker> Frames = new List<MethodInvoker>();
-        private static Control host;
+        private static readonly List<Entry> Frames = new List<Entry>();
+        private static readonly Stopwatch Clock = Stopwatch.StartNew();
         private static System.Threading.Thread thread;
         private static int pending;
+        private static int pendingAt;
+
+        private const int PendingTimeoutMs = 80;
+
+        /// <summary>Milliseconds since the pump was first touched; the shared time base.</summary>
+        public static double Now { get { return Clock.Elapsed.TotalMilliseconds; } }
 
         [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
         private static extern uint TimeBeginPeriod(uint period);
@@ -160,74 +172,93 @@ namespace LaneReader
 
         public static void Register(Control owner, MethodInvoker frame)
         {
+            if (owner == null || frame == null) return;
             lock (Sync)
             {
-                if (Frames.Contains(frame)) return;
-                Frames.Add(frame);
+                for (int i = 0; i < Frames.Count; i++)
+                {
+                    if (ReferenceEquals(Frames[i].Frame, frame))
+                    {
+                        Frames[i].Owner = owner;
+                        return;
+                    }
+                }
+                Frames.Add(new Entry { Owner = owner, Frame = frame });
                 if (thread == null)
                 {
-                    host = owner;
-                    thread = new System.Threading.Thread(Loop)
-                    {
-                        IsBackground = true,
-                        Name = "LaneReader animation pump"
-                    };
-                    thread.Start();
+                    System.Threading.Thread started = new System.Threading.Thread(Loop);
+                    started.IsBackground = true;
+                    started.Name = "LaneReader animation pump";
+                    thread = started;
+                    System.Threading.Interlocked.Exchange(ref pending, 0);
+                    started.Start();
                 }
             }
         }
 
         public static void Unregister(MethodInvoker frame)
         {
-            System.Threading.Thread joined = null;
+            if (frame == null) return;
             lock (Sync)
             {
-                Frames.Remove(frame);
-                if (Frames.Count == 0)
+                for (int i = Frames.Count - 1; i >= 0; i--)
                 {
-                    joined = thread;
-                    thread = null;
-                    host = null;
+                    if (ReferenceEquals(Frames[i].Frame, frame)) Frames.RemoveAt(i);
                 }
-            }
-            if (joined != null)
-            {
-                try { joined.Join(200); } catch { }
+                if (Frames.Count == 0) thread = null;
             }
         }
 
         private static void Loop()
         {
+            System.Threading.Thread me = System.Threading.Thread.CurrentThread;
             TimeBeginPeriod(1);
             try
             {
                 while (true)
                 {
-                    Control owner;
+                    Control host = null;
                     lock (Sync)
                     {
-                        if (thread == null) return;
-                        owner = host;
-                    }
-                    if (owner == null || owner.IsDisposed || !owner.IsHandleCreated)
-                    {
-                        lock (Sync) { thread = null; Frames.Clear(); host = null; }
-                        return;
-                    }
-                    if (System.Threading.Interlocked.CompareExchange(ref pending, 1, 0) == 0)
-                    {
-                        try
+                        if (!ReferenceEquals(thread, me)) return;
+                        for (int i = Frames.Count - 1; i >= 0; i--)
                         {
-                            owner.BeginInvoke((MethodInvoker)delegate { Tick(); });
+                            Control owner = Frames[i].Owner;
+                            if (owner == null || owner.IsDisposed) Frames.RemoveAt(i);
                         }
-                        catch (InvalidOperationException)
+                        if (Frames.Count == 0)
                         {
-                            lock (Sync) { thread = null; Frames.Clear(); host = null; }
+                            thread = null;
                             System.Threading.Interlocked.Exchange(ref pending, 0);
                             return;
                         }
+                        for (int i = 0; i < Frames.Count; i++)
+                        {
+                            Control owner = Frames[i].Owner;
+                            if (owner.IsHandleCreated) { host = owner; break; }
+                        }
                     }
-                    System.Threading.Thread.Sleep(1);
+                    // A tick posted to a window that was destroyed before the message was
+                    // processed never runs and never clears pending. Without this watchdog the
+                    // pump would silently stop driving every later animation.
+                    if (System.Threading.Interlocked.CompareExchange(ref pending, 0, 0) == 1 &&
+                        unchecked(Environment.TickCount - System.Threading.Interlocked.CompareExchange(ref pendingAt, 0, 0)) > PendingTimeoutMs)
+                    {
+                        System.Threading.Interlocked.Exchange(ref pending, 0);
+                    }
+                    if (host != null && System.Threading.Interlocked.CompareExchange(ref pending, 1, 0) == 0)
+                    {
+                        System.Threading.Interlocked.Exchange(ref pendingAt, Environment.TickCount);
+                        try
+                        {
+                            host.BeginInvoke((MethodInvoker)delegate { Tick(); });
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            System.Threading.Interlocked.Exchange(ref pending, 0);
+                        }
+                    }
+                    System.Threading.Thread.Sleep(FrameIntervalMs);
                 }
             }
             finally
@@ -239,359 +270,159 @@ namespace LaneReader
         private static void Tick()
         {
             System.Threading.Interlocked.Exchange(ref pending, 0);
-            MethodInvoker[] copy;
+            Entry[] copy;
             lock (Sync) copy = Frames.ToArray();
-            foreach (MethodInvoker frame in copy)
+            for (int i = 0; i < copy.Length; i++)
             {
-                try { frame(); }
+                Control owner = copy[i].Owner;
+                if (owner == null || owner.IsDisposed || !owner.IsHandleCreated) continue;
+                MethodInvoker frame = copy[i].Frame;
+                try { if (frame != null) frame(); }
                 catch { }
             }
         }
     }
 
     /// <summary>
-    /// 16ms press-scale animator shared by every button. MouseDown snaps to 0.96 and the
-    /// release eases back to 1.0 over ~120ms. It only mutates one float per frame and
-    /// invalidates; no controls are created or destroyed during the animation.
+    /// One-value transition (easeOutCubic) driven by the shared AnimationPump. The final
+    /// frame always writes the exact target value. While the owning form is hidden or does
+    /// not have focus the tween settles immediately instead of keeping repaints alive, so
+    /// background/inactive windows never spin the animation pump.
     /// </summary>
-    internal sealed class PressAnimator
+    internal sealed class FloatTween
     {
         private readonly Control owner;
-        private readonly Timer timer;
-        private float scale = 1f;
-        private float start;
-        private long startedAt;
-        private bool releasing;
+        private readonly float durationMs;
+        private readonly Action<float> apply;
+        private MethodInvoker frame;
+        private float value;
+        private float from;
+        private float to;
+        private double startedAt;
+        private bool running;
 
-        public PressAnimator(Control control)
+        public FloatTween(Control owner, float durationMs, Action<float> apply)
         {
-            owner = control;
-            timer = new Timer { Interval = 16 };
-            timer.Tick += delegate { Step(); };
+            this.owner = owner;
+            this.durationMs = durationMs > 1f ? durationMs : 1f;
+            this.apply = apply;
         }
 
-        public float Scale { get { return scale; } }
+        public float Value { get { return value; } }
+        public bool Running { get { return running; } }
 
-        public void Down()
+        private bool CanAnimate()
         {
-            releasing = false;
-            timer.Stop();
-            scale = 0.96f;
-            owner.Invalidate();
+            if (owner == null || owner.IsDisposed || !owner.IsHandleCreated || !owner.Visible) return false;
+            Form form = owner.FindForm();
+            if (form != null && (!form.Visible || !form.ContainsFocus)) return false;
+            return true;
         }
 
-        public void Up()
+        /// <summary>Jump to a value and stop any transition in flight (no animation).</summary>
+        public void Set(float v)
         {
-            start = scale;
-            startedAt = Environment.TickCount;
-            releasing = true;
-            timer.Start();
+            if (running) Stop();
+            value = v;
+            from = v;
+            to = v;
+            Apply(value);
+        }
+
+        /// <summary>Ease from the current value to the target; retargets smoothly when busy.</summary>
+        public void To(float target)
+        {
+            if (running)
+            {
+                if (Math.Abs(to - target) < 0.0001f) return;
+                from = value;
+                to = target;
+                startedAt = AnimationPump.Now;
+                Apply(value);
+                return;
+            }
+            if (Math.Abs(value - target) < 0.0001f) { Set(target); return; }
+            if (!CanAnimate()) { Set(target); return; }
+            from = value;
+            to = target;
+            startedAt = AnimationPump.Now;
+            running = true;
+            if (frame == null) frame = Step;
+            AnimationPump.Register(owner, frame);
+        }
+
+        public void Stop()
+        {
+            if (!running) return;
+            running = false;
+            AnimationPump.Unregister(frame);
         }
 
         public void Dispose()
         {
-            timer.Stop();
-            timer.Dispose();
+            if (running) Stop();
+        }
+
+        private void Apply(float v)
+        {
+            if (apply != null) apply(v);
         }
 
         private void Step()
         {
-            if (!releasing)
+            if (!running)
             {
-                timer.Stop();
+                AnimationPump.Unregister(frame);
                 return;
             }
-            float t = (Environment.TickCount - startedAt) / 120f;
+            if (!CanAnimate())
+            {
+                value = to;
+                running = false;
+                AnimationPump.Unregister(frame);
+                Apply(to);
+                return;
+            }
+            float t = (float)((AnimationPump.Now - startedAt) / durationMs);
             if (t >= 1f)
             {
-                t = 1f;
-                releasing = false;
-                timer.Stop();
+                value = to;
+                running = false;
+                AnimationPump.Unregister(frame);
+                Apply(to);
+                return;
             }
-            scale = start + (1f - start) * Easing.EaseOutCubic(t);
-            owner.Invalidate();
+            if (t < 0f) t = 0f;
+            value = from + (to - from) * Easing.EaseOutCubic(t);
+            Apply(value);
         }
     }
 
     /// <summary>
-    /// Full-client overlay that paints the shared-container page transition. It sits on
-    /// top of the settings form, is transparent to mouse input (clicks keep working on
-    /// the real controls) and paints the whole client every frame, so no intermediate
-    /// state can ever flash through.
+    /// Press-scale animator shared by every button: pressing snaps down to 0.96 and
+    /// releasing eases back to 1.0 over 120ms. Moving the mouse off the button or losing
+    /// the mouse capture cancels the press so the button can never stay shrunk.
     /// </summary>
-    internal sealed class TransitionLayer : Control
+    internal sealed class PressAnimator
     {
-        private Bitmap baseFrame;
-        private Bitmap newFrame;
-        private Rectangle fromRect;
-        private Rectangle toRect;
-        private Rectangle newSrc;
-        private float progress;
-        private float fromRadius = 8f;
-        private float toRadius = 14f;
-        private bool active;
-        private Rectangle lastContainer = Rectangle.Empty;
+        private const float PressedScale = 0.96f;
+        private readonly FloatTween tween;
 
-        /// <summary>
-        /// Raised on left mouse down while a transition is active. The layer absorbs all
-        /// input while it covers the client, so the form routes nav clicks through this
-        /// event instead of letting the covered control tree repaint under the mouse.
-        /// </summary>
-        public event Action<Point> MouseClicked;
-
-        public TransitionLayer()
+        public PressAnimator(Control control)
         {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            DoubleBuffered = true;
-            BackColor = UiTheme.Bg;
-            Visible = false;
-            TabStop = false;
-            Cursor = Cursors.Default;
-        }
-
-        public bool Active { get { return active; } }
-
-        public void Begin(Bitmap baseImage, Bitmap newImage,
-            Rectangle from, Rectangle to, float startRadius, float endRadius)
-        {
-            DisposeFrames();
-            baseFrame = baseImage;
-            newFrame = newImage;
-            newSrc = newImage != null
-                ? new Rectangle(0, 0, newImage.Width, newImage.Height)
-                : Rectangle.Empty;
-            fromRect = from;
-            toRect = to;
-            fromRadius = startRadius;
-            toRadius = endRadius;
-            progress = 0f;
-            active = true;
-            Visible = true;
-            BringToFront();
-            lastContainer = Rectangle.Empty;
-            Invalidate();
-            Update();
-        }
-
-        public void SetProgress(float value)
-        {
-            progress = value;
-            InvalidateDirtyRegion();
-        }
-
-        public void SetFrame(Bitmap image)
-        {
-            if (newFrame != null) newFrame.Dispose();
-            newFrame = image;
-            newSrc = image != null
-                ? new Rectangle(0, 0, image.Width, image.Height)
-                : Rectangle.Empty;
-            InvalidateDirtyRegion();
-        }
-
-        /// <summary>
-        /// The destination rectangle can change after the new page is laid out (a vertical
-        /// scrollbar appearing or disappearing changes the content panel's client width).
-        /// The container must finish on the FINAL client rectangle, never the one measured
-        /// while the previous page still had its own scrollbar.
-        /// </summary>
-        public void SetDestRect(Rectangle rect)
-        {
-            if (rect.Width <= 0 || rect.Height <= 0) return;
-            toRect = rect;
-            Invalidate();
-        }
-
-        /// <summary>
-        /// Swaps both snapshots in place (window resized mid-transition). The real tree
-        /// below is laid out to its final size first, so the refreshed snapshots match
-        /// what the final frame must look like.
-        /// </summary>
-        public void ReplaceFrames(Bitmap baseImage, Bitmap newImage)
-        {
-            DisposeFrames();
-            baseFrame = baseImage;
-            newFrame = newImage;
-            newSrc = newImage != null
-                ? new Rectangle(0, 0, newImage.Width, newImage.Height)
-                : Rectangle.Empty;
-            Invalidate();
-        }
-
-        public void Finish()
-        {
-            active = false;
-            Visible = false;
-            DisposeFrames();
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            base.OnMouseDown(e);
-            if (!active || e.Button != MouseButtons.Left || MouseClicked == null) return;
-            MouseClicked(new Point(e.X, e.Y));
-        }
-
-        /// <summary>
-        /// Invalidates only the band touched by the moving container (previous rectangle
-        /// union current rectangle). Everything outside keeps its already-painted pixels:
-        /// with AllPaintingInWmPaint there is no background erase, so no flash and no
-        /// full-client repaint per frame.
-        /// </summary>
-        private void InvalidateDirtyRegion()
-        {
-            if (!IsHandleCreated)
+            tween = new FloatTween(control, 120f, delegate(float v)
             {
-                Invalidate();
-                return;
-            }
-            Rectangle current = Rectangle.Round(ContainerRect());
-            current.Inflate(6, 6);
-            Rectangle region = lastContainer.IsEmpty
-                ? current
-                : Rectangle.Union(lastContainer, current);
-            lastContainer = current;
-            Invalidate(region);
+                if (control != null && !control.IsDisposed) control.Invalidate();
+            });
+            tween.Set(1f);
         }
 
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            PaintCore(e.Graphics, ClientSize.Width, ClientSize.Height);
-        }
+        public float Scale { get { return tween.Value; } }
 
-        /// <summary>Renders the current transition frame into a fresh bitmap (interrupt restart).</summary>
-        public Bitmap CaptureComposite(int w, int h)
-        {
-            Bitmap bmp = new Bitmap(Math.Max(1, w), Math.Max(1, h), PixelFormat.Format32bppRgb);
-            using (Graphics g = Graphics.FromImage(bmp))
-                PaintCore(g, w, h);
-            return bmp;
-        }
-
-        /// <summary>
-        /// Interrupt restart: paint the in-flight container onto a FRESH snapshot of the
-        /// real control tree. The chrome (nav selection, page title) is current, while
-        /// the moving container keeps its exact position - no stale frame and no jump.
-        /// </summary>
-        public Bitmap CaptureCompositeOn(Bitmap freshBase)
-        {
-            if (freshBase == null) return null;
-            using (Graphics g = Graphics.FromImage(freshBase))
-                DrawContainer(g);
-            return freshBase;
-        }
-
-        private void PaintCore(Graphics g, int w, int h)
-        {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            // Default PixelOffsetMode (Half) lets a 1:1 DrawImage bleed a few pixels
-            // outside the destination rectangle; the final handoff blit must land on the
-            // exact pixels or the container's edge smears over the neighbouring chrome.
-            g.PixelOffsetMode = PixelOffsetMode.None;
-            // Fill respects the update-region clip: partial repaints never wipe the
-            // retained pixels outside the invalidated band.
-            using (SolidBrush bg = new SolidBrush(UiTheme.Bg))
-                g.FillRectangle(bg, 0, 0, w, h);
-            if (baseFrame == null) return;
-            // The base frame is exactly the client area; when the layer was resized while
-            // the scrollbar strip is excluded, the extra columns are simply clipped away.
-            // DrawImageUnscaled keeps the original pixels: scaling 900 -> 883 would shift
-            // every glyph by a sub-pixel amount and smear the handoff.
-            g.CompositingMode = CompositingMode.SourceCopy;
-            g.DrawImageUnscaled(baseFrame, 0, 0);
-            g.CompositingMode = CompositingMode.SourceOver;
-            DrawContainer(g);
-        }
-
-        private void DrawContainer(Graphics g)
-        {
-            if (!active || newFrame == null || fromRect.Width <= 0 || toRect.Width <= 0) return;
-            float eased = Easing.EaseOutCubic(progress);
-            RectangleF rect = ContainerRect();
-            float radius = fromRadius + (toRadius - fromRadius) * eased;
-
-            // The old page is already visible underneath (base frame), so the crossfade
-            // only needs the new page drawn into the moving container with the eased
-            // alpha. The scaled old-page copy was pure double work: it cost a second
-            // colour-matrix blit per frame without changing what the eye sees.
-            if (eased >= 0.995f)
-            {
-                // Final frame: an exact 1:1, unclipped blit of the real target page into
-                // the true content rectangle. No rounded clip, no border, no scaling, so
-                // this frame is pixel-identical to the control tree that takes over.
-                Rectangle dest = Rectangle.Round(rect);
-                g.PixelOffsetMode = PixelOffsetMode.None;
-                g.DrawImageUnscaled(newFrame, dest.X, dest.Y);
-                return;
-            }
-            DrawFitted(g, newFrame, newSrc, rect, eased, radius);
-            if (eased < 0.98f)
-            {
-                using (GraphicsPath gp = UiTheme.RoundPath(rect, radius))
-                using (Pen border = new Pen(Color.FromArgb(90, 160, 160, 160), 1f))
-                    g.DrawPath(border, gp);
-            }
-        }
-
-        private RectangleF ContainerRect()
-        {
-            RectangleF rect = LerpRect(fromRect, toRect, Easing.EaseOutCubic(progress));
-            if (rect.Width < 1f) rect.Width = 1f;
-            if (rect.Height < 1f) rect.Height = 1f;
-            return rect;
-        }
-
-        private static void DrawFitted(Graphics g, Bitmap image, Rectangle src, RectangleF dest, float alpha, float radius)
-        {
-            if (image == null || alpha <= 0.004f) return;
-            GraphicsState state = g.Save();
-            try
-            {
-                using (GraphicsPath gp = UiTheme.RoundPath(dest, radius))
-                {
-                    g.SetClip(gp, CombineMode.Intersect);
-                    Rectangle d = Rectangle.Round(dest);
-                    if (alpha >= 0.995f)
-                    {
-                        g.DrawImage(image, d, src.X, src.Y, src.Width, src.Height, GraphicsUnit.Pixel);
-                        return;
-                    }
-                    using (ImageAttributes attrs = new ImageAttributes())
-                    {
-                        ColorMatrix matrix = new ColorMatrix();
-                        matrix.Matrix33 = Math.Max(0f, Math.Min(1f, alpha));
-                        attrs.SetColorMatrix(matrix);
-                        g.DrawImage(image, d, src.X, src.Y, src.Width, src.Height, GraphicsUnit.Pixel, attrs);
-                    }
-                }
-            }
-            finally
-            {
-                g.Restore(state);
-            }
-        }
-
-        private static RectangleF LerpRect(Rectangle a, Rectangle b, float t)
-        {
-            float x = a.X + (b.X - a.X) * t;
-            float y = a.Y + (b.Y - a.Y) * t;
-            float w = a.Width + (b.Width - a.Width) * t;
-            float h = a.Height + (b.Height - a.Height) * t;
-            return new RectangleF(x, y, w, h);
-        }
-
-        private void DisposeFrames()
-        {
-            if (baseFrame != null) { baseFrame.Dispose(); baseFrame = null; }
-            if (newFrame != null) { newFrame.Dispose(); newFrame = null; }
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing) DisposeFrames();
-            base.Dispose(disposing);
-        }
+        public void Down() { tween.Set(PressedScale); }
+        public void Up() { tween.To(1f); }
+        public void Cancel() { tween.Set(1f); }
+        public void Dispose() { tween.Dispose(); }
     }
 
     /// <summary>Dark rounded card with a clickable header strip that collapses the body.</summary>
@@ -677,16 +508,15 @@ namespace LaneReader
     }
 
     /// <summary>
-    /// Owner-drawn capsule switch with a short slide animation between the off
-    /// (#343c4d) and on (#4f8ff7) states. Still a real CheckBox, so keyboard and the
-    /// layout tests keep working; the animation only drives the visuals, never Checked.
+    /// Owner-drawn capsule switch. Still a real CheckBox, so keyboard and the layout tests
+    /// keep working; the slide between off and on is a 140ms easeOutCubic tween driven by
+    /// the shared pump, so rapid clicks interpolate from the current position and always
+    /// settle on the exact Checked state.
     /// </summary>
     public sealed class ModernCheckBox : CheckBox
     {
-        private readonly Timer animTimer;
+        private readonly FloatTween animTween;
         private float anim;      // 0 = off, 1 = on
-        private float target;
-        private bool animating;
 
         public ModernCheckBox()
         {
@@ -699,55 +529,25 @@ namespace LaneReader
             Font = UiTheme.MakeFont(9.75f, FontStyle.Regular);
             Cursor = Cursors.Hand;
             anim = 0f;
-            target = 0f;
-            animTimer = new Timer { Interval = 16 };
-            animTimer.Tick += delegate { StepAnimation(); };
-        }
-
-        private void StepAnimation()
-        {
-            // ~150ms for the whole switch at 16ms per frame, matching the state-fade spec.
-            const float step = 0.11f;
-            if (Math.Abs(target - anim) <= step)
+            animTween = new FloatTween(this, 140f, delegate(float v)
             {
-                anim = target;
-                animating = false;
-                animTimer.Stop();
-            }
-            else
-            {
-                anim += target > anim ? step : -step;
-            }
-            Invalidate();
-        }
-
-        private void StartAnimation()
-        {
-            target = Checked ? 1f : 0f;
-            if (Math.Abs(anim - target) < 0.001f) { anim = target; return; }
-            if (!animating)
-            {
-                animating = true;
-                animTimer.Start();
-            }
+                anim = v;
+                if (!IsDisposed) Invalidate();
+            });
+            animTween.Set(0f);
         }
 
         protected override void OnCheckedChanged(EventArgs e)
         {
             base.OnCheckedChanged(e);
             // Before the control has a handle (initial value in an object initializer)
-            // jump straight to the target so the first paint is already correct.
-            if (!IsHandleCreated) { anim = Checked ? 1f : 0f; target = anim; }
-            else StartAnimation();
+            // this snaps straight to the target so the first paint is already correct.
+            animTween.To(Checked ? 1f : 0f);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing)
-            {
-                animTimer.Stop();
-                animTimer.Dispose();
-            }
+            if (disposing && animTween != null) animTween.Dispose();
             base.Dispose(disposing);
         }
 
@@ -793,11 +593,14 @@ namespace LaneReader
     /// <summary>Rounded flat button: primary (accent + white) or ghost (transparent + thin border).</summary>
     public sealed class ModernButton : Button
     {
+        private const float HoverMs = 110f;
         public bool Primary;
         public bool Ghost;
         public float CornerRadius = 6f;
-        private bool hovered, pressed;
+        private bool pressed;
+        private float hoverAnim;
         private readonly PressAnimator pressAnimator;
+        private readonly FloatTween hoverTween;
 
         public ModernButton()
         {
@@ -810,22 +613,83 @@ namespace LaneReader
             Font = UiTheme.MakeFont(9.5f, FontStyle.Regular);
             Cursor = Cursors.Hand;
             pressAnimator = new PressAnimator(this);
+            hoverAnim = 0f;
+            hoverTween = new FloatTween(this, HoverMs, delegate(float v)
+            {
+                hoverAnim = v;
+                if (!IsDisposed) Invalidate();
+            });
+            hoverTween.Set(0f);
         }
 
-        protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hovered = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            if (Enabled) hoverTween.To(1f);
+            base.OnMouseEnter(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (pressed) { pressed = false; pressAnimator.Cancel(); }
+            hoverTween.To(0f);
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+
         protected override void OnMouseDown(MouseEventArgs mevent)
         {
-            if (mevent.Button == MouseButtons.Left) { pressed = true; pressAnimator.Down(); }
+            if (mevent.Button == MouseButtons.Left && Enabled)
+            {
+                pressed = true;
+                pressAnimator.Down();
+            }
             base.OnMouseDown(mevent);
         }
+
         protected override void OnMouseUp(MouseEventArgs mevent)
         {
-            if (pressed) pressAnimator.Up();
-            pressed = false;
+            if (pressed)
+            {
+                pressed = false;
+                pressAnimator.Up();
+                Invalidate();
+            }
             base.OnMouseUp(mevent);
         }
-        protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            if (!Capture && pressed)
+            {
+                pressed = false;
+                pressAnimator.Cancel();
+                Invalidate();
+            }
+            base.OnMouseCaptureChanged(e);
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            if (pressed)
+            {
+                pressed = false;
+                pressAnimator.Cancel();
+                Invalidate();
+            }
+            base.OnLostFocus(e);
+        }
+
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            if (!Enabled)
+            {
+                pressed = false;
+                pressAnimator.Cancel();
+                hoverTween.Set(0f);
+            }
+            Invalidate();
+            base.OnEnabledChanged(e);
+        }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -853,22 +717,25 @@ namespace LaneReader
             Color bg, fg, border;
             if (Primary)
             {
-                bg = !Enabled ? Color.FromArgb(52, 60, 77)
-                    : pressed ? UiTheme.AccentPressed : hovered ? UiTheme.AccentHover : UiTheme.Accent;
+                if (!Enabled) bg = Color.FromArgb(52, 60, 77);
+                else if (pressed) bg = UiTheme.AccentPressed;
+                else bg = UiTheme.Lerp(UiTheme.Accent, UiTheme.AccentHover, hoverAnim);
                 fg = Color.White;
                 border = Color.Transparent;
             }
             else if (Ghost)
             {
-                bg = !Enabled ? Color.Transparent
-                    : pressed ? Color.FromArgb(30, 255, 255, 255) : hovered ? Color.FromArgb(16, 255, 255, 255) : Color.Transparent;
+                if (!Enabled) bg = Color.Transparent;
+                else if (pressed) bg = Color.FromArgb(30, 255, 255, 255);
+                else bg = Color.FromArgb((int)Math.Round(16f * hoverAnim), 255, 255, 255);
                 fg = Enabled ? UiTheme.Text : UiTheme.Dim;
                 border = UiTheme.CardBorder;
             }
             else
             {
-                bg = !Enabled ? Color.FromArgb(35, 40, 51)
-                    : pressed ? UiTheme.ButtonPressed : hovered ? UiTheme.ButtonHover : UiTheme.Button;
+                if (!Enabled) bg = Color.FromArgb(35, 40, 51);
+                else if (pressed) bg = UiTheme.ButtonPressed;
+                else bg = UiTheme.Lerp(UiTheme.Button, UiTheme.ButtonHover, hoverAnim);
                 fg = Enabled ? UiTheme.Text : UiTheme.Dim;
                 border = UiTheme.CardBorder;
             }
@@ -884,17 +751,28 @@ namespace LaneReader
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) pressAnimator.Dispose();
+            if (disposing)
+            {
+                pressAnimator.Dispose();
+                if (hoverTween != null) hoverTween.Dispose();
+            }
             base.Dispose(disposing);
         }
     }
 
-    /// <summary>Sidebar entry: soft translucent pill when selected plus a left accent bar.</summary>
+    /// <summary>
+    /// Sidebar entry. The rounded selected pill and accent bar belong to the owning
+    /// SidebarPanel so they can glide between entries; the button paints that indicator
+    /// back into its own opaque surface and adds a short hover fade plus the press scale.
+    /// </summary>
     public sealed class NavButton : Button
     {
+        private const float HoverMs = 110f;
         private bool selected;
-        private bool hovered;
+        private bool pressed;
+        private float hoverAnim;
         private readonly PressAnimator pressAnimator;
+        private readonly FloatTween hoverTween;
 
         public bool Selected
         {
@@ -914,22 +792,81 @@ namespace LaneReader
             TextAlign = ContentAlignment.MiddleLeft;
             Cursor = Cursors.Hand;
             pressAnimator = new PressAnimator(this);
+            hoverAnim = 0f;
+            hoverTween = new FloatTween(this, HoverMs, delegate(float v)
+            {
+                hoverAnim = v;
+                if (!IsDisposed) Invalidate();
+            });
+            hoverTween.Set(0f);
         }
 
-        protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            if (Enabled) hoverTween.To(1f);
+            base.OnMouseEnter(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (pressed) { pressed = false; pressAnimator.Cancel(); }
+            hoverTween.To(0f);
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+
         protected override void OnMouseDown(MouseEventArgs mevent)
         {
-            if (mevent.Button == MouseButtons.Left) pressAnimator.Down();
+            if (mevent.Button == MouseButtons.Left && Enabled)
+            {
+                pressed = true;
+                pressAnimator.Down();
+            }
             base.OnMouseDown(mevent);
         }
+
         protected override void OnMouseUp(MouseEventArgs mevent)
         {
-            pressAnimator.Up();
+            if (pressed)
+            {
+                pressed = false;
+                pressAnimator.Up();
+                Invalidate();
+            }
             base.OnMouseUp(mevent);
         }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            if (!Capture && pressed)
+            {
+                pressed = false;
+                pressAnimator.Cancel();
+                Invalidate();
+            }
+            base.OnMouseCaptureChanged(e);
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            if (pressed) { pressed = false; pressAnimator.Cancel(); }
+            Invalidate();
+            base.OnLostFocus(e);
+        }
+
         protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
-        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            if (!Enabled)
+            {
+                pressed = false;
+                pressAnimator.Cancel();
+                hoverTween.Set(0f);
+            }
+            Invalidate();
+            base.OnEnabledChanged(e);
+        }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -943,14 +880,14 @@ namespace LaneReader
                 g.TranslateTransform(Width / 2f, Height / 2f);
                 g.ScaleTransform(scale, scale);
                 g.TranslateTransform(-Width / 2f, -Height / 2f);
-                RectangleF pill = new RectangleF(2f, 2f, Math.Max(1f, Width - 4f), Math.Max(1f, Height - 4f));
-                if (selected)
-                    UiTheme.FillRound(g, pill, 8f, UiTheme.NavActive);
-                else if (hovered)
-                    UiTheme.FillRound(g, pill, 8f, UiTheme.NavHover);
-                if (selected)
-                    UiTheme.FillRound(g, new RectangleF(2f, (Height - 18f) / 2f, 3f, 18f), 1.5f, UiTheme.Accent);
-                Color fg = selected ? UiTheme.Text : (hovered ? UiTheme.Text : UiTheme.TextSecondary);
+                SidebarPanel panel = Parent as SidebarPanel;
+                if (panel != null) panel.PaintIndicator(g, this);
+                if (!selected && hoverAnim > 0.01f)
+                {
+                    RectangleF pill = new RectangleF(2f, 2f, Math.Max(1f, Width - 4f), Math.Max(1f, Height - 4f));
+                    UiTheme.FillRound(g, pill, 8f, Color.FromArgb((int)Math.Round(UiTheme.NavHover.A * hoverAnim), 255, 255, 255));
+                }
+                Color fg = selected ? UiTheme.Text : UiTheme.Lerp(UiTheme.TextSecondary, UiTheme.Text, hoverAnim);
                 TextRenderer.DrawText(g, Text, Font,
                     new Rectangle(26, 0, Math.Max(10, Width - 32), Height), fg,
                     TextFormatFlags.VerticalCenter | TextFormatFlags.Left |
@@ -967,7 +904,198 @@ namespace LaneReader
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) pressAnimator.Dispose();
+            if (disposing)
+            {
+                pressAnimator.Dispose();
+                if (hoverTween != null) hoverTween.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>
+    /// Left navigation surface. It owns the selected pill and its accent bar and glides
+    /// them between entries (220ms easeOutBack, about 4% overshoot). Only the union of the
+    /// previous and current pill rectangles is invalidated each frame; the nav buttons are
+    /// asked to repaint only the part of that strip they overlap, so the sidebar never
+    /// repaints as a whole while the indicator moves.
+    /// </summary>
+    internal sealed class SidebarPanel : Panel
+    {
+        private const float IndicatorMs = 220f;
+        private RectangleF indicator;
+        private RectangleF indicatorFrom;
+        private RectangleF indicatorTo;
+        private bool hasIndicator;
+        private bool animating;
+        private double startedAt;
+        private readonly MethodInvoker frame;
+
+        public SidebarPanel()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            DoubleBuffered = true;
+            BackColor = UiTheme.Sidebar;
+            frame = delegate { Step(); };
+        }
+
+        public bool IsAnimating { get { return animating; } }
+
+        /// <summary>Move the selected pill to <paramref name="target"/> in panel coordinates.</summary>
+        public void MoveIndicator(Rectangle target, bool animate)
+        {
+            RectangleF next = target;
+            if (next.Width <= 0f || next.Height <= 0f) return;
+            if (animating)
+            {
+                if (Same(indicatorTo, next)) return;
+            }
+            else if (hasIndicator && Same(indicator, next))
+            {
+                return;
+            }
+            RectangleF previous = indicator;
+            bool hadPrevious = hasIndicator;
+            indicatorFrom = hadPrevious ? indicator : next;
+            indicatorTo = next;
+            hasIndicator = true;
+            if (!animate || !hadPrevious || !IsHandleCreated || !Visible)
+            {
+                StopAnimation();
+                indicator = next;
+                InvalidateIndicator(previous, indicator);
+                Invalidate();
+                return;
+            }
+            startedAt = AnimationPump.Now;
+            animating = true;
+            InvalidateIndicator(previous, indicatorTo);
+            AnimationPump.Register(this, frame);
+        }
+
+        private static bool Same(RectangleF a, RectangleF b)
+        {
+            return Math.Abs(a.X - b.X) < 0.01f && Math.Abs(a.Y - b.Y) < 0.01f &&
+                   Math.Abs(a.Width - b.Width) < 0.01f && Math.Abs(a.Height - b.Height) < 0.01f;
+        }
+
+        private void Step()
+        {
+            if (!animating)
+            {
+                AnimationPump.Unregister(frame);
+                return;
+            }
+            if (IsDisposed)
+            {
+                animating = false;
+                AnimationPump.Unregister(frame);
+                return;
+            }
+            Form form = FindForm();
+            if (!Visible || !IsHandleCreated || (form != null && (!form.Visible || !form.ContainsFocus)))
+            {
+                RectangleF beforeSnap = indicator;
+                animating = false;
+                indicator = indicatorTo;
+                AnimationPump.Unregister(frame);
+                InvalidateIndicator(beforeSnap, indicator);
+                Invalidate();
+                return;
+            }
+            double elapsed = AnimationPump.Now - startedAt;
+            float t = (float)(elapsed / IndicatorMs);
+            RectangleF previous = indicator;
+            if (t >= 1f)
+            {
+                indicator = indicatorTo;
+                animating = false;
+                AnimationPump.Unregister(frame);
+            }
+            else
+            {
+                if (t < 0f) t = 0f;
+                indicator = LerpRect(indicatorFrom, indicatorTo, Easing.EaseOutBack(t));
+            }
+            InvalidateIndicator(previous, indicator);
+            Invalidate();
+        }
+
+        private static RectangleF LerpRect(RectangleF a, RectangleF b, float t)
+        {
+            return new RectangleF(
+                a.X + (b.X - a.X) * t,
+                a.Y + (b.Y - a.Y) * t,
+                a.Width + (b.Width - a.Width) * t,
+                a.Height + (b.Height - a.Height) * t);
+        }
+
+        private void StopAnimation()
+        {
+            if (!animating) return;
+            animating = false;
+            AnimationPump.Unregister(frame);
+        }
+
+        private void InvalidateIndicator(RectangleF a, RectangleF b)
+        {
+            if (IsDisposed) return;
+            RectangleF union;
+            if (a.Width <= 0f || a.Height <= 0f) union = b;
+            else if (b.Width <= 0f || b.Height <= 0f) union = a;
+            else union = RectangleF.Union(a, b);
+            if (union.Width <= 0f || union.Height <= 0f) return;
+            Rectangle dirty = Rectangle.Round(union);
+            dirty.Inflate(6, 6);
+            dirty.Intersect(ClientRectangle);
+            if (dirty.Width <= 0 || dirty.Height <= 0) return;
+            Invalidate(dirty);
+            foreach (Control c in Controls)
+            {
+                if (c == null || c.IsDisposed || !c.Visible) continue;
+                Rectangle local = dirty;
+                local.Offset(-c.Left, -c.Top);
+                local.Intersect(c.ClientRectangle);
+                if (local.Width > 0 && local.Height > 0) c.Invalidate(local);
+            }
+        }
+
+        /// <summary>Draws the current pill and accent bar translated into a child's surface.</summary>
+        public void PaintIndicator(Graphics g, Control child)
+        {
+            if (!hasIndicator || child == null || indicator.Width <= 0f || indicator.Height <= 0f) return;
+            GraphicsState state = g.Save();
+            try
+            {
+                g.TranslateTransform(-child.Left, -child.Top);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                UiTheme.FillRound(g, indicator, 8f, UiTheme.NavActive);
+                RectangleF bar = new RectangleF(indicator.X, indicator.Y + (indicator.Height - 18f) / 2f, 3f, 18f);
+                UiTheme.FillRound(g, bar, 1.5f, UiTheme.Accent);
+            }
+            finally
+            {
+                g.Restore(state);
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            using (SolidBrush bg = new SolidBrush(BackColor))
+                g.FillRectangle(bg, ClientRectangle);
+            base.OnPaint(e);
+            if (!hasIndicator || indicator.Width <= 0f || indicator.Height <= 0f) return;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            UiTheme.FillRound(g, indicator, 8f, UiTheme.NavActive);
+            RectangleF bar = new RectangleF(indicator.X, indicator.Y + (indicator.Height - 18f) / 2f, 3f, 18f);
+            UiTheme.FillRound(g, bar, 1.5f, UiTheme.Accent);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) StopAnimation();
             base.Dispose(disposing);
         }
     }
@@ -1001,11 +1129,17 @@ namespace LaneReader
         }
     }
 
-    /// <summary>Rounded dark input shell (8px) around a borderless TextBox / ComboBox.</summary>
+    /// <summary>
+    /// Rounded dark input shell (8px) around a borderless TextBox / ComboBox. The border
+    /// eases to the accent blue over 110ms on focus and back on blur instead of snapping,
+    /// and settles immediately when the window is hidden or inactive.
+    /// </summary>
     public sealed class FieldBox : Panel
     {
         public readonly Control Inner;
         private bool focused;
+        private float focusAnim;
+        private readonly FloatTween focusTween;
 
         public FieldBox(Control inner)
         {
@@ -1032,13 +1166,35 @@ namespace LaneReader
             }
             Height = 32;
             Controls.Add(inner);
-            inner.Enter += delegate { focused = true; Invalidate(); };
-            inner.GotFocus += delegate { focused = true; Invalidate(); };
-            inner.Leave += delegate { focused = false; Invalidate(); };
-            inner.LostFocus += delegate { focused = false; Invalidate(); };
+            focusAnim = 0f;
+            focusTween = new FloatTween(this, 110f, delegate(float v)
+            {
+                focusAnim = v;
+                if (!IsDisposed) Invalidate();
+            });
+            focusTween.Set(0f);
+            inner.Enter += delegate { SetFocused(true); };
+            inner.GotFocus += delegate { SetFocused(true); };
+            inner.Leave += delegate { SetFocused(false); };
+            inner.LostFocus += delegate { SetFocused(false); };
             Click += delegate { if (inner.CanFocus) inner.Focus(); };
             MouseDown += delegate { if (inner.CanFocus) inner.Focus(); };
-            EnabledChanged += delegate { Invalidate(); };
+            EnabledChanged += delegate { ApplyFocusAnimation(); };
+        }
+
+        private void SetFocused(bool value)
+        {
+            if (focused == value) return;
+            focused = value;
+            ApplyFocusAnimation();
+            Invalidate();
+        }
+
+        private void ApplyFocusAnimation()
+        {
+            float target = focused && Enabled ? 1f : 0f;
+            if (IsHandleCreated && Visible) focusTween.To(target);
+            else focusTween.Set(target);
         }
 
         protected override void OnLayout(LayoutEventArgs levent)
@@ -1069,10 +1225,14 @@ namespace LaneReader
             g.Clear(BackColor);
             RectangleF r = new RectangleF(0.5f, 0.5f, Math.Max(1f, Width - 1.5f), Math.Max(1f, Height - 1.5f));
             UiTheme.FillRound(g, r, 8f, UiTheme.Field);
-            bool en = Enabled;
-            UiTheme.DrawRound(g, r, 8f,
-                focused && en ? UiTheme.Accent : UiTheme.FieldBorder,
-                focused && en ? 1.5f : 1f);
+            Color border = UiTheme.Lerp(UiTheme.FieldBorder, UiTheme.Accent, focusAnim);
+            UiTheme.DrawRound(g, r, 8f, border, 1f + 0.5f * focusAnim);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && focusTween != null) focusTween.Dispose();
+            base.Dispose(disposing);
         }
     }
 
@@ -1082,6 +1242,10 @@ namespace LaneReader
         private readonly List<string> items = new List<string>();
         private int selected = -1;
         private bool hover;
+        private float hoverAnim;
+        private float focusAnim;
+        private readonly FloatTween hoverTween;
+        private readonly FloatTween focusTween;
         private ToolStripDropDown popup;
 
         public event EventHandler SelectedIndexChanged;
@@ -1097,6 +1261,20 @@ namespace LaneReader
             Height = 32;
             TabStop = true;
             AccessibleRole = AccessibleRole.ComboBox;
+            hoverAnim = 0f;
+            focusAnim = 0f;
+            hoverTween = new FloatTween(this, 110f, delegate(float v)
+            {
+                hoverAnim = v;
+                if (!IsDisposed) Invalidate();
+            });
+            focusTween = new FloatTween(this, 110f, delegate(float v)
+            {
+                focusAnim = v;
+                if (!IsDisposed) Invalidate();
+            });
+            hoverTween.Set(0f);
+            focusTween.Set(0f);
         }
 
         public int ItemCount { get { return items.Count; } }
@@ -1142,7 +1320,12 @@ namespace LaneReader
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) ClosePopup();
+            if (disposing)
+            {
+                if (hoverTween != null) hoverTween.Dispose();
+                if (focusTween != null) focusTween.Dispose();
+                ClosePopup();
+            }
             base.Dispose(disposing);
         }
 
@@ -1150,13 +1333,30 @@ namespace LaneReader
         {
             base.OnEnabledChanged(e);
             if (!Enabled) ClosePopup();
+            ApplyHoverAnimation();
+            ApplyFocusAnimation();
             Invalidate();
         }
-        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
-        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
 
-        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+        private void ApplyHoverAnimation()
+        {
+            float target = Enabled && hover ? 1f : 0f;
+            if (IsHandleCreated && Visible) hoverTween.To(target);
+            else hoverTween.Set(target);
+        }
+
+        private void ApplyFocusAnimation()
+        {
+            float target = Enabled && Focused ? 1f : 0f;
+            if (IsHandleCreated && Visible) focusTween.To(target);
+            else focusTween.Set(target);
+        }
+
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); ApplyFocusAnimation(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); ApplyFocusAnimation(); }
+
+        protected override void OnMouseEnter(EventArgs e) { hover = true; ApplyHoverAnimation(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; ApplyHoverAnimation(); base.OnMouseLeave(e); }
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
@@ -1218,9 +1418,10 @@ namespace LaneReader
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(BackColor);
             RectangleF r = new RectangleF(0.5f, 0.5f, Math.Max(1f, Width - 1.5f), Math.Max(1f, Height - 1.5f));
-            UiTheme.FillRound(g, r, 8f, Enabled ? (hover ? UiTheme.ButtonHover : UiTheme.Field) : UiTheme.Field);
-            bool focused = Focused;
-            UiTheme.DrawRound(g, r, 8f, focused && Enabled ? UiTheme.Accent : UiTheme.FieldBorder, focused && Enabled ? 1.5f : 1f);
+            Color fill = Enabled ? UiTheme.Lerp(UiTheme.Field, UiTheme.ButtonHover, hoverAnim) : UiTheme.Field;
+            UiTheme.FillRound(g, r, 8f, fill);
+            Color border = UiTheme.Lerp(UiTheme.FieldBorder, UiTheme.Accent, focusAnim);
+            UiTheme.DrawRound(g, r, 8f, border, 1f + 0.5f * focusAnim);
             string text = SelectedText;
             Rectangle textRect = new Rectangle(10, 0, Math.Max(4, Width - 20), Height);
             TextRenderer.DrawText(g, text, Font, textRect, Enabled ? UiTheme.Text : UiTheme.Muted,
@@ -1229,9 +1430,11 @@ namespace LaneReader
 
         private sealed class DropRow : Control
         {
+            private const float HoverMs = 110f;
             private readonly string text;
             private readonly bool active;
-            private bool hover;
+            private float hoverAnim;
+            private readonly FloatTween hoverTween;
 
             public DropRow(Control owner, string text, bool active)
             {
@@ -1243,33 +1446,51 @@ namespace LaneReader
                 Cursor = Cursors.Hand;
                 SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                          ControlStyles.OptimizedDoubleBuffer, true);
+                hoverAnim = 0f;
+                hoverTween = new FloatTween(this, HoverMs, delegate(float v)
+                {
+                    hoverAnim = v;
+                    if (!IsDisposed) Invalidate();
+                });
+                hoverTween.Set(0f);
             }
 
-            protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-            protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+            protected override void OnMouseEnter(EventArgs e) { hoverTween.To(1f); base.OnMouseEnter(e); }
+            protected override void OnMouseLeave(EventArgs e) { hoverTween.To(0f); base.OnMouseLeave(e); }
 
             protected override void OnPaint(PaintEventArgs e)
             {
                 Graphics g = e.Graphics;
                 g.Clear(UiTheme.Card);
-                if (active || hover)
+                if (active)
+                {
+                    UiTheme.FillRound(g, new RectangleF(2f, 2f, Width - 4f, Height - 4f), 6f, UiTheme.ButtonHover);
+                    UiTheme.FillRound(g, new RectangleF(4f, 6f, 3f, Height - 12f), 1.5f, UiTheme.Accent);
+                }
+                else if (hoverAnim > 0.01f)
                 {
                     UiTheme.FillRound(g, new RectangleF(2f, 2f, Width - 4f, Height - 4f), 6f,
-                        active ? UiTheme.ButtonHover : UiTheme.NavHover);
-                    if (active)
-                        UiTheme.FillRound(g, new RectangleF(4f, 6f, 3f, Height - 12f), 1.5f, UiTheme.Accent);
+                        Color.FromArgb((int)Math.Round(UiTheme.NavHover.A * hoverAnim), 255, 255, 255));
                 }
-                TextRenderer.DrawText(g, text, Font, new Rectangle(14, 0, Width - 20, Height),
-                    active ? UiTheme.Text : UiTheme.TextSecondary,
+                Color fg = active ? UiTheme.Text : UiTheme.Lerp(UiTheme.TextSecondary, UiTheme.Text, hoverAnim);
+                TextRenderer.DrawText(g, text, Font, new Rectangle(14, 0, Width - 20, Height), fg,
                     TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing && hoverTween != null) hoverTween.Dispose();
+                base.Dispose(disposing);
             }
         }
     }
 
     /// <summary>
-    /// Auto-scrolling panel with a fully self-drawn scrollbar. The OS scrollbar is hidden
-    /// (AutoScroll still computes the range and the wheel still scrolls), and the thumb is
-    /// painted in the client area so the light native chrome can never flash back.
+    /// Auto-scrolling panel with a fully self-drawn scrollbar. AutoScroll stays off and the
+    /// whole content lives in one ContentHost translated by -scrollOffset, so a drag never
+    /// reflows the cards. The thumb is painted in the right strip and the native chrome can
+    /// never flash back; its hover color eases over 110ms. Dragging stays 1:1 with the
+    /// mouse (no easing or delay).
     /// </summary>
     internal sealed class ThemedScrollPanel : Panel
     {
@@ -1278,9 +1499,12 @@ namespace LaneReader
         private const int TrackPad = 3;
         private const int ThumbMin = 24;
         private const int BottomPad = 14;       // trailing space after the last card
+        private const float ThumbHoverMs = 110f;
 
         private readonly ContentHost contentHost;
+        private readonly FloatTween thumbHotTween;
         private int scrollOffset;
+        private float thumbHotAnim;
         private bool thumbHot;
         private bool thumbDragging;
         private int dragStartY;
@@ -1308,6 +1532,14 @@ namespace LaneReader
 
             AutoScroll = false;
             BackColor = UiTheme.Bg;
+
+            thumbHotAnim = 0f;
+            thumbHotTween = new FloatTween(this, ThumbHoverMs, delegate(float v)
+            {
+                thumbHotAnim = v;
+                if (!IsDisposed) InvalidateThumb();
+            });
+            thumbHotTween.Set(0f);
         }
 
         public Panel Content { get { return contentHost; } }
@@ -1351,6 +1583,14 @@ namespace LaneReader
         {
             contentHost.Top = -scrollOffset;
             Invalidate();
+        }
+
+        /// <summary>Full viewport repaint for whole-content moves (page slide); never called while dragging.</summary>
+        public void InvalidateViewport()
+        {
+            if (IsDisposed) return;
+            Invalidate();
+            if (contentHost != null && !contentHost.IsDisposed) contentHost.Invalidate();
         }
 
         private void LayoutContent()
@@ -1399,6 +1639,17 @@ namespace LaneReader
             return new RectangleF(x, thumbTop, ThumbThickness, thumbLen);
         }
 
+        private void InvalidateThumb()
+        {
+            if (IsDisposed) return;
+            RectangleF thumb = ThumbRect();
+            if (thumb.Width <= 0f || thumb.Height <= 0f) return;
+            Rectangle dirty = Rectangle.Round(thumb);
+            dirty.Inflate(4, 4);
+            dirty.Intersect(ClientRectangle);
+            if (dirty.Width > 0 && dirty.Height > 0) Invalidate(dirty);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
@@ -1406,9 +1657,11 @@ namespace LaneReader
             if (thumb.Width <= 0 || thumb.Height <= 0) return;
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            UiTheme.FillRound(g, thumb, ThumbThickness / 2f, thumbHot ? UiTheme.ScrollThumbHover : UiTheme.ScrollThumb);
-            if (thumbHot)
-                UiTheme.DrawRound(g, thumb, ThumbThickness / 2f, UiTheme.Accent, 1f);
+            Color thumbColor = UiTheme.Lerp(UiTheme.ScrollThumb, UiTheme.ScrollThumbHover, thumbHotAnim);
+            UiTheme.FillRound(g, thumb, ThumbThickness / 2f, thumbColor);
+            if (thumbHotAnim > 0.01f)
+                UiTheme.DrawRound(g, thumb, ThumbThickness / 2f,
+                    Color.FromArgb((int)Math.Round(255f * thumbHotAnim), UiTheme.Accent.R, UiTheme.Accent.G, UiTheme.Accent.B), 1f);
         }
 
         private bool IsOverThumb(Point client)
@@ -1440,8 +1693,16 @@ namespace LaneReader
             {
                 thumbHot = hot;
                 Cursor = hot ? Cursors.Hand : Cursors.Default;
-                Invalidate();
+                SetThumbHotAnimation(hot);
             }
+        }
+
+        private void SetThumbHotAnimation(bool hot)
+        {
+            float target = hot ? 1f : 0f;
+            if (IsHandleCreated && Visible) thumbHotTween.To(target);
+            else thumbHotTween.Set(target);
+            InvalidateThumb();
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -1478,7 +1739,7 @@ namespace LaneReader
             if (!thumbDragging && thumbHot)
             {
                 thumbHot = false;
-                Invalidate();
+                SetThumbHotAnimation(false);
             }
         }
 
@@ -1508,6 +1769,12 @@ namespace LaneReader
             if (frac < 0f) frac = 0f;
             if (frac > 1f) frac = 1f;
             ScrollTo((int)Math.Round(frac * max));
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && thumbHotTween != null) thumbHotTween.Dispose();
+            base.Dispose(disposing);
         }
     }
 }
