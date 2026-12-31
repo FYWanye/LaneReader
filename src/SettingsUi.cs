@@ -51,10 +51,70 @@ namespace LaneReader
 
         public const string UiFont = "Microsoft YaHei UI";
 
+        // Shared UI resources. Painting text-heavy pages (or switching between them) must not
+        // allocate and throw away fonts, brushes, pens or run TextRenderer.MeasureText again
+        // for the same paragraph, so every repeated resource is created once and reused.
+        // These live for the process lifetime; callers must never dispose anything returned
+        // from MakeFont / GetBrush / GetPen.
+        private static readonly Dictionary<int, Font> FontCache = new Dictionary<int, Font>();
+        private static readonly Dictionary<int, SolidBrush> BrushCache = new Dictionary<int, SolidBrush>();
+        private static readonly Dictionary<long, Pen> PenCache = new Dictionary<long, Pen>();
+        private static readonly Dictionary<string, int> MeasureCache = new Dictionary<string, int>();
+
         public static Font MakeFont(float size, FontStyle style)
         {
-            try { return new Font(UiFont, size, style); }
-            catch { return new Font("Segoe UI", size, style); }
+            int key = ((int)Math.Round(size * 100f) << 4) | ((int)style & 0xF);
+            Font cached;
+            if (FontCache.TryGetValue(key, out cached)) return cached;
+            Font font;
+            try { font = new Font(UiFont, size, style); }
+            catch { font = new Font("Segoe UI", size, style); }
+            FontCache[key] = font;
+            return font;
+        }
+
+        public static SolidBrush GetBrush(Color c)
+        {
+            int key = c.ToArgb();
+            SolidBrush cached;
+            if (BrushCache.TryGetValue(key, out cached)) return cached;
+            SolidBrush brush = new SolidBrush(c);
+            BrushCache[key] = brush;
+            return brush;
+        }
+
+        public static Pen GetPen(Color c, float width)
+        {
+            int w = (int)Math.Round(width * 10f);
+            if (w < 1) w = 1;
+            long key = ((long)c.ToArgb() << 16) | (long)(w & 0xFFFF);
+            Pen cached;
+            if (PenCache.TryGetValue(key, out cached)) return cached;
+            Pen pen = new Pen(c, w / 10f);
+            PenCache[key] = pen;
+            return pen;
+        }
+
+        /// <summary>
+        /// Word-wrapped text height with a process-wide cache keyed by family, style, size,
+        /// width and the text itself. Text layout is the expensive part of building the about
+        /// page; reusing the measurement keeps a page switch to a single lookup.
+        /// </summary>
+        public static int MeasureWrappedHeight(string text, Font font, int width)
+        {
+            if (font == null) return 0;
+            if (text == null) text = "";
+            if (width < 1) width = 1;
+            string key = font.FontFamily.Name + "|" + ((int)font.Style).ToString() + "|" +
+                font.Size.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + "|" +
+                width.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + text;
+            int cached;
+            if (MeasureCache.TryGetValue(key, out cached)) return cached;
+            if (MeasureCache.Count >= 512) MeasureCache.Clear();
+            int height = TextRenderer.MeasureText(text, font, new Size(width, int.MaxValue),
+                TextFormatFlags.WordBreak).Height;
+            MeasureCache[key] = height;
+            return height;
         }
 
         /// <summary>Linear interpolate between two ARGB colours; t is clamped to [0,1].</summary>
@@ -92,16 +152,14 @@ namespace LaneReader
         {
             if (r.Width <= 0f || r.Height <= 0f || c.A == 0) return;
             using (GraphicsPath gp = RoundPath(r, radius))
-            using (SolidBrush b = new SolidBrush(c))
-                g.FillPath(b, gp);
+                g.FillPath(GetBrush(c), gp);
         }
 
         public static void DrawRound(Graphics g, RectangleF r, float radius, Color c, float width)
         {
             if (r.Width <= 0f || r.Height <= 0f || c.A == 0) return;
             using (GraphicsPath gp = RoundPath(r, radius))
-            using (Pen p = new Pen(c, width))
-                g.DrawPath(p, gp);
+                g.DrawPath(GetPen(c, width), gp);
         }
     }
 
@@ -453,15 +511,14 @@ namespace LaneReader
             UiTheme.FillRound(g, r, 14f, UiTheme.Card);
             UiTheme.DrawRound(g, r, 14f, UiTheme.CardBorder, 1f);
 
-            using (Font headFont = UiTheme.MakeFont(10.5f, FontStyle.Bold))
-                TextRenderer.DrawText(g, title, headFont,
-                    new Rectangle(18, 0, Math.Max(20, Width - 40), HeaderHeight),
-                    UiTheme.Text,
-                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left |
-                    TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            Font headFont = UiTheme.MakeFont(10.5f, FontStyle.Bold);
+            TextRenderer.DrawText(g, title, headFont,
+                new Rectangle(18, 0, Math.Max(20, Width - 40), HeaderHeight),
+                UiTheme.Text,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.Left |
+                TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
 
-            using (Pen sep = new Pen(UiTheme.Separator, 1f))
-                g.DrawLine(sep, 14f, HeaderHeight - 1f, Width - 14f, HeaderHeight - 1f);
+            g.DrawLine(UiTheme.GetPen(UiTheme.Separator, 1f), 14f, HeaderHeight - 1f, Width - 14f, HeaderHeight - 1f);
         }
     }
 
@@ -573,8 +630,8 @@ namespace LaneReader
             Color offKnob = en ? UiTheme.SwitchKnobOff : Color.FromArgb(96, 106, 120);
             Color onKnob = en ? Color.White : Color.FromArgb(200, 210, 220);
             Color knob = UiTheme.Lerp(offKnob, onKnob, anim);
-            using (SolidBrush kb = new SolidBrush(knob))
-                g.FillEllipse(kb, kx, ky, knobD, knobD);
+            SolidBrush kb = UiTheme.GetBrush(knob);
+            g.FillEllipse(kb, kx, ky, knobD, knobD);
 
             Rectangle textRect = new Rectangle((int)trackW + 10, 0,
                 Math.Max(0, Width - (int)trackW - 12), Height);
@@ -1083,8 +1140,7 @@ namespace LaneReader
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            using (SolidBrush bg = new SolidBrush(BackColor))
-                g.FillRectangle(bg, ClientRectangle);
+            g.FillRectangle(UiTheme.GetBrush(BackColor), ClientRectangle);
             base.OnPaint(e);
             if (!hasIndicator || indicator.Width <= 0f || indicator.Height <= 0f) return;
             g.SmoothingMode = SmoothingMode.AntiAlias;

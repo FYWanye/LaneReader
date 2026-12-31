@@ -107,8 +107,7 @@ namespace LaneReader
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            using (Pen line = new Pen(UiTheme.Separator, 1f))
-                e.Graphics.DrawLine(line, child ? 40 : 18, Height - 1, Width - 18, Height - 1);
+            e.Graphics.DrawLine(UiTheme.GetPen(UiTheme.Separator, 1f), child ? 40 : 18, Height - 1, Width - 18, Height - 1);
         }
     }
 
@@ -551,18 +550,13 @@ namespace LaneReader
             float thumbX = left + (right - left) * fraction;
             if (thumbX < left) thumbX = left;
             if (thumbX > right) thumbX = right;
-            using (Pen track = new Pen(Enabled ? UiTheme.FieldBorder : UiTheme.CardBorder, 2f))
-            {
-                track.StartCap = LineCap.Round; track.EndCap = LineCap.Round;
-                g.DrawLine(track, left, y, right, y);
-            }
-            using (Pen active = new Pen(Enabled ? UiTheme.Accent : UiTheme.Dim, 2f))
-            {
-                active.StartCap = LineCap.Round; active.EndCap = LineCap.Round;
-                g.DrawLine(active, left, y, thumbX, y);
-            }
-            using (SolidBrush thumb = new SolidBrush(Enabled ? UiTheme.Text : UiTheme.Dim))
-                g.FillEllipse(thumb, thumbX - radius, y - radius, radius * 2f, radius * 2f);
+            Color trackColor = Enabled ? UiTheme.FieldBorder : UiTheme.CardBorder;
+            UiTheme.FillRound(g, new RectangleF(left, y - 1f, Math.Max(1f, right - left), 2f), 1f, trackColor);
+            if (thumbX > left)
+                UiTheme.FillRound(g, new RectangleF(left, y - 1f, thumbX - left, 2f), 1f,
+                    Enabled ? UiTheme.Accent : UiTheme.Dim);
+            g.FillEllipse(UiTheme.GetBrush(Enabled ? UiTheme.Text : UiTheme.Dim),
+                thumbX - radius, y - radius, radius * 2f, radius * 2f);
             if (Focused && ShowFocusCues && Enabled)
                 UiTheme.DrawRound(g, new RectangleF(1, y - 10, Width - 2, 20), 4f, UiTheme.TextSecondary, 1f);
         }

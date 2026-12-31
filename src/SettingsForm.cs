@@ -37,7 +37,6 @@ namespace LaneReader
         private readonly Button[] nav = new Button[5];
         private readonly Label pageTitle = new Label { Tag = "pageTitle" };
         private readonly FloatTween pageTitleFade;
-        private readonly FloatTween pageSlide;
         private int currentSection = -1;
         private readonly List<string> errors = new List<string>();
         private Control firstBad;
@@ -55,9 +54,7 @@ namespace LaneReader
         private const int CardGap = 14;
         private const int CardBottomPad = 14;   // matches the 14px card corner radius
         private const int RowHeight = 56;
-        private const int PageTransitionMs = 180;
         private const int PageTitleFadeMs = 120;
-        private const int PageSlideDistance = 8;
         private const string BuiltInSkinText = "内置蓝白  ·  左手蓝色 / 右手白色";
         private static readonly Color Bg = UiTheme.Bg;
         private static readonly Color CardBg = UiTheme.Card;
@@ -142,13 +139,6 @@ namespace LaneReader
                 pageTitle.ForeColor = UiTheme.Lerp(UiTheme.TextSecondary, UiTheme.Text, v);
             });
             pageTitleFade.Set(1f);
-            pageSlide = new FloatTween(card, PageTransitionMs, delegate(float v)
-            {
-                if (card == null || card.IsDisposed || card.Content == null) return;
-                card.Content.Top = -card.ScrollOffset + (int)Math.Round(PageSlideDistance * v);
-                card.InvalidateViewport();
-            });
-            pageSlide.Set(0f);
 
             var bottom = new Panel { Dock = DockStyle.Bottom, Height = 72, BackColor = Bg };
             var apply = new ModernButton
@@ -246,6 +236,11 @@ namespace LaneReader
 
             // Animate only on a real, visible switch between two pages. The very first page
             // built in the constructor snaps into place before the form is shown.
+            //
+            // Only the sidebar indicator and the page title colour animate. The page body is
+            // swapped synchronously and invalidated once: sliding or fading it used to repaint
+            // the whole viewport on every frame, which stalled on text-heavy pages and made
+            // the labels flash.
             bool animate = Visible && IsHandleCreated && currentSection >= 0;
             skinGeneration++;
             currentSection = idx;
@@ -260,13 +255,12 @@ namespace LaneReader
             }
             MoveNavIndicator(idx, animate);
 
-            // The old page is replaced synchronously before the next paint, so the real
-            // control tree is always the finished new page; only the short slide/fade
-            // above shows the change.
+            // Build the new page in one suspended layout pass, replacing the old controls
+            // before anything paints, so no frame ever shows a half-built page.
+            card.SuspendLayout();
+            card.Content.SuspendLayout();
             DisposeCards(currentCards);
             currentCards = new Control[0];
-
-            card.SuspendLayout();
             card.ScrollTo(0);
             switch (idx)
             {
@@ -277,22 +271,11 @@ namespace LaneReader
                 default: BuildAbout(); break;
             }
             LayoutCards();
-            card.ResumeLayout();
             currentCards = CardList();
-            card.PerformLayout();
-
-            if (animate)
-            {
-                // Begin 8px lower and settle upward; the last frame writes the exact plain
-                // scroll position (top = -scrollOffset), so nothing is left mid-flight.
-                pageSlide.Set(1f);
-                pageSlide.To(0f);
-            }
-            else
-            {
-                pageSlide.Set(0f);
-                card.InvalidateViewport();
-            }
+            card.Content.ResumeLayout(false);
+            card.ResumeLayout();
+            card.Content.PerformLayout();
+            card.InvalidateViewport();
         }
 
         /// <summary>Places the sidebar selection pill on the nav entry, optionally gliding there.</summary>
@@ -792,31 +775,46 @@ namespace LaneReader
             string thanks =
                 "感谢冰与火之舞与 osu! 社区的谱面、皮肤与模组生态，以及所有为读谱体验提供反馈的玩家。";
 
-            // 先按卡片可用宽度量出每段换行后的高度，卡片高度随内容增长，避免文字被裁切。
+            // Measure each paragraph once. The height is reused both for the card height and
+            // for the label itself, so building the page never runs TextRenderer twice per
+            // block; repeated visits hit the shared measurement cache in UiTheme.
+            int hProduct = MeasureAbout("LaneReader", appFont, w);
+            int hVersion = MeasureAbout("版本 " + AppVersion + "  ·  作者 " + AppAuthor, baseFont, w);
+            int hIntro = MeasureAbout(intro, baseFont, w);
+            int hFeaturesHead = MeasureAbout("主要功能", headFont, w);
+            int hFeatures = MeasureAbout(features, baseFont, w);
+            int hLicenseHead = MeasureAbout("开源许可", headFont, w);
+            int hLicense = MeasureAbout(license, baseFont, w);
+            int hLinkHead = MeasureAbout("项目链接", headFont, w);
+            int hLink = MeasureAbout(ProjectUrl, baseFont, w);
+            int hThanksHead = MeasureAbout("致谢", headFont, w);
+            int hThanks = MeasureAbout(thanks, baseFont, w);
+
             int contentBottom = y
-                + MeasureAbout("LaneReader", appFont, w) + 6
-                + MeasureAbout("版本 " + AppVersion + "  ·  作者 " + AppAuthor, baseFont, w) + 14
-                + MeasureAbout(intro, baseFont, w) + 16
-                + MeasureAbout("主要功能", headFont, w) + 8
-                + MeasureAbout(features, baseFont, w) + 16
-                + MeasureAbout("开源许可", headFont, w) + 8
-                + MeasureAbout(license, baseFont, w) + 16
-                + MeasureAbout("项目链接", headFont, w) + 8
-                + MeasureAbout(ProjectUrl, baseFont, w) + 8
-                + MeasureAbout("致谢", headFont, w) + 8
-                + MeasureAbout(thanks, baseFont, w) + 4;
+                + hProduct + 6
+                + hVersion + 14
+                + hIntro + 16
+                + hFeaturesHead + 8
+                + hFeatures + 16
+                + hLicenseHead + 8
+                + hLicense + 16
+                + hLinkHead + 8
+                + hLink + 8
+                + hThanksHead + 8
+                + hThanks + 4;
 
             var about = Card(0, contentBottom);
             Head(about, "关于");
+            about.SuspendLayout();
 
-            y = AddAboutText(about, "LaneReader", appFont, UiTheme.Text, w, y, 6);
-            y = AddAboutText(about, "版本 " + AppVersion + "  ·  作者 " + AppAuthor, baseFont, UiTheme.TextSecondary, w, y, 14);
-            y = AddAboutText(about, intro, baseFont, UiTheme.Text, w, y, 16);
-            y = AddAboutText(about, "主要功能", headFont, UiTheme.Text, w, y, 8);
-            y = AddAboutText(about, features, baseFont, UiTheme.TextSecondary, w, y, 16);
-            y = AddAboutText(about, "开源许可", headFont, UiTheme.Text, w, y, 8);
-            y = AddAboutText(about, license, baseFont, UiTheme.TextSecondary, w, y, 16);
-            y = AddAboutText(about, "项目链接", headFont, UiTheme.Text, w, y, 8);
+            y = AddAboutText(about, "LaneReader", appFont, UiTheme.Text, w, y, hProduct, 6);
+            y = AddAboutText(about, "版本 " + AppVersion + "  ·  作者 " + AppAuthor, baseFont, UiTheme.TextSecondary, w, y, hVersion, 14);
+            y = AddAboutText(about, intro, baseFont, UiTheme.Text, w, y, hIntro, 16);
+            y = AddAboutText(about, "主要功能", headFont, UiTheme.Text, w, y, hFeaturesHead, 8);
+            y = AddAboutText(about, features, baseFont, UiTheme.TextSecondary, w, y, hFeatures, 16);
+            y = AddAboutText(about, "开源许可", headFont, UiTheme.Text, w, y, hLicenseHead, 8);
+            y = AddAboutText(about, license, baseFont, UiTheme.TextSecondary, w, y, hLicense, 16);
+            y = AddAboutText(about, "项目链接", headFont, UiTheme.Text, w, y, hLinkHead, 8);
 
             var link = new LinkLabel
             {
@@ -835,30 +833,29 @@ namespace LaneReader
             about.Controls.Add(link);
             y += link.Height + 8;
 
-            y = AddAboutText(about, "致谢", headFont, UiTheme.Text, w, y, 8);
-            AddAboutText(about, thanks, baseFont, UiTheme.TextSecondary, w, y, 4);
+            y = AddAboutText(about, "致谢", headFont, UiTheme.Text, w, y, hThanksHead, 8);
+            AddAboutText(about, thanks, baseFont, UiTheme.TextSecondary, w, y, hThanks, 4);
 
             card.Content.Controls.Add(about);
+            about.ResumeLayout(true);
         }
 
-        private static int AddAboutText(Panel card, string text, Font font, Color color, int width, int y, int gapAfter)
+        private static int AddAboutText(Panel card, string text, Font font, Color color, int width, int y, int height, int gapAfter)
         {
-            int h = MeasureAbout(text, font, width);
             var label = new Label
             {
                 Text = text, AutoSize = false,
-                Location = new Point(18, y), Size = new Size(width, h),
+                Location = new Point(18, y), Size = new Size(width, height),
                 ForeColor = color, BackColor = UiTheme.Card,
                 Font = font, TextAlign = ContentAlignment.TopLeft
             };
             card.Controls.Add(label);
-            return y + h + gapAfter;
+            return y + height + gapAfter;
         }
 
         private static int MeasureAbout(string text, Font font, int width)
         {
-            Size s = TextRenderer.MeasureText(text, font, new Size(width, int.MaxValue), TextFormatFlags.WordBreak);
-            return s.Height + 4;
+            return UiTheme.MeasureWrappedHeight(text, font, width) + 4;
         }
 
         // ------------------------------------------------------------ readback
@@ -994,11 +991,13 @@ namespace LaneReader
             if (disposing)
             {
                 if (pageTitleFade != null) pageTitleFade.Dispose();
-                if (pageSlide != null) pageSlide.Dispose();
-                if (headFont != null) { headFont.Dispose(); headFont = null; }
-                if (titleFont != null) { titleFont.Dispose(); titleFont = null; }
-                if (brandFont != null) { brandFont.Dispose(); brandFont = null; }
-                if (baseFont != null) { baseFont.Dispose(); baseFont = null; }
+                // baseFont / headFont / titleFont / brandFont come from the shared UiTheme
+                // font cache and are reused by the next settings window, so they must not be
+                // disposed here.
+                baseFont = null;
+                headFont = null;
+                titleFont = null;
+                brandFont = null;
             }
             base.Dispose(disposing);
         }

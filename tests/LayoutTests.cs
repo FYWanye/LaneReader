@@ -66,6 +66,7 @@ internal static class LayoutTests
         Run("Saved oversized window is clamped into the screen", OversizedWindowIsClampedToScreen);
         Run("Animation curves start, end and overshoot as specified", AnimationCurvesMatchSpec);
         Run("Animations use the shared pump and settle on exact values", AnimationsUseSharedPumpAndSettle);
+        Run("Text-heavy pages use opaque labels and shared cached resources", TextHeavyPagesUseOpaqueLabelsAndSharedResources);
         Console.WriteLine(failures == 0 ? "PASS" : "FAIL: " + failures);
         return failures == 0 ? 0 : 1;
     }
@@ -1461,7 +1462,7 @@ internal static class LayoutTests
             Assert(!toggle.Checked && anim == 0f, "switch must settle back to exactly 0, anim=" + anim);
         }
 
-        // The sidebar indicator and the content slide must both end exactly on their targets.
+        // The sidebar indicator must settle exactly; the page body switches synchronously at the plain scroll position.
         using (SettingsForm form = ShowSettingsForm(new OverlaySettings()))
         {
             List<Button> navigation = FindNavigation(form);
@@ -1492,7 +1493,65 @@ internal static class LayoutTests
             Panel contentHost = (Panel)hostField.GetValue(cardObject);
             int offset = (int)offsetField.GetValue(cardObject);
             Assert(contentHost.Top == -offset,
-                "content slide must settle exactly on the plain scroll position: top=" + contentHost.Top + " offset=" + offset);
+                "content must stay on the plain scroll position: top=" + contentHost.Top + " offset=" + offset);
+        }
+    }
+
+    // Text-heavy pages must not rebuild or re-measure their labels on every animation frame.
+    private static void TextHeavyPagesUseOpaqueLabelsAndSharedResources()
+    {
+        Assembly exe = typeof(ModernButton).Assembly;
+        Type theme = exe.GetType("LaneReader.UiTheme");
+        Assert(theme != null, "UiTheme was not found");
+        MethodInfo makeFont = theme.GetMethod("MakeFont", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        MethodInfo getBrush = theme.GetMethod("GetBrush", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        MethodInfo getPen = theme.GetMethod("GetPen", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        Assert(makeFont != null && getBrush != null && getPen != null, "cached theme helpers were not found");
+
+        Font fontA = (Font)makeFont.Invoke(null, new object[] { 9.5f, FontStyle.Regular });
+        Font fontB = (Font)makeFont.Invoke(null, new object[] { 9.5f, FontStyle.Regular });
+        Assert(ReferenceEquals(fontA, fontB), "MakeFont must reuse one cached Font instance");
+        object brushA = getBrush.Invoke(null, new object[] { Color.FromArgb(18, 18, 18) });
+        object brushB = getBrush.Invoke(null, new object[] { Color.FromArgb(18, 18, 18) });
+        Assert(ReferenceEquals(brushA, brushB), "GetBrush must reuse one cached brush instance");
+        object penA = getPen.Invoke(null, new object[] { Color.FromArgb(46, 46, 50), 1f });
+        object penB = getPen.Invoke(null, new object[] { Color.FromArgb(46, 46, 50), 1f });
+        Assert(ReferenceEquals(penA, penB), "GetPen must reuse one cached pen instance");
+
+        Assert(typeof(SettingsForm).GetField("pageSlide", BindingFlags.Instance | BindingFlags.NonPublic) == null,
+            "page switching must not slide or dim the whole content with a per-frame tween");
+
+        using (SettingsForm form = ShowSettingsForm(new OverlaySettings()))
+        {
+            ShowSettingsPage(form, 4);
+            Panel content = FindSettingsContent(form);
+            Assert(content != null && content.Controls.Count == 1, "about page card was not found");
+            int textCount = 0;
+            bool hasLink = false;
+            foreach (Control control in DescendantsAndSelf(content.Controls[0]))
+            {
+                Label label = control as Label;
+                if (label == null) continue;
+                textCount++;
+                if (label is LinkLabel) hasLink = true;
+                Assert(label.BackColor.A == 255,
+                    "about text must sit on an opaque background: " + label.Text.Substring(0, Math.Min(12, label.Text.Length)));
+            }
+            Assert(textCount >= 10, "about page lost its full text content: " + textCount);
+            Assert(hasLink, "about page must keep the GitHub project link");
+
+            // Switching away and back must rebuild the page once, with every text block intact.
+            ShowSettingsPage(form, 0);
+            ShowSettingsPage(form, 4);
+            content = FindSettingsContent(form);
+            Assert(content != null && content.Controls.Count == 1, "about page card was not rebuilt");
+            int rebuiltCount = 0;
+            foreach (Control control in DescendantsAndSelf(content.Controls[0]))
+            {
+                if (control is Label) rebuiltCount++;
+            }
+            Assert(rebuiltCount == textCount,
+                "about page lost text blocks after switching back: " + rebuiltCount + " vs " + textCount);
         }
     }
 
