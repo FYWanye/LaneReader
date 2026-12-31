@@ -505,45 +505,49 @@ namespace LaneReader
 
         /// <summary>
         /// The tray icon is the single home base of the window: it is always present while
-        /// the program runs, so a hidden overlay can always be brought back. The icon is a
-        /// 32x32 in-memory drawing (dark rounded base, tech-blue circuit trace, white
-        /// accent node) - no external asset file is required.
+        /// the program runs, so a hidden overlay can always be brought back. The icon comes
+        /// from the embedded LaneReader icon resource; a small in-memory drawing remains as a
+        /// fallback for builds that were assembled without the resource.
         /// </summary>
         private void CreateTrayIcon()
         {
             trayIcon = new NotifyIcon { Text = "LaneReader 读谱悬浮窗" };
-            using (Bitmap bmp = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            trayIconObject = UiTheme.LoadResourceIcon("LaneReader.lanereader.ico", 32);
+            if (trayIconObject == null)
             {
-                using (Graphics g = Graphics.FromImage(bmp))
+                using (Bitmap bmp = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
                 {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.Clear(Color.Transparent);
-                    using (Brush baseBrush = new SolidBrush(Color.FromArgb(255, 18, 18, 18)))
-                        FillRoundRect(g, 2f, 2f, 28f, 28f, 7f, baseBrush);
-                    using (Pen blue = new Pen(Color.FromArgb(255, 10, 132, 255), 2.2f))
+                    using (Graphics g = Graphics.FromImage(bmp))
                     {
-                        blue.StartCap = System.Drawing.Drawing2D.LineCap.Round;
-                        blue.EndCap = System.Drawing.Drawing2D.LineCap.Round;
-                        g.DrawLines(blue, new PointF[] {
-                            new PointF(8f, 23f), new PointF(13f, 23f),
-                            new PointF(13f, 13f), new PointF(18f, 13f),
-                            new PointF(18f, 18f)
-                        });
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.Clear(Color.Transparent);
+                        using (Brush baseBrush = new SolidBrush(Color.FromArgb(255, 18, 18, 18)))
+                            FillRoundRect(g, 2f, 2f, 28f, 28f, 7f, baseBrush);
+                        using (Pen blue = new Pen(Color.FromArgb(255, 10, 132, 255), 2.2f))
+                        {
+                            blue.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                            blue.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                            g.DrawLines(blue, new PointF[] {
+                                new PointF(8f, 23f), new PointF(13f, 23f),
+                                new PointF(13f, 13f), new PointF(18f, 13f),
+                                new PointF(18f, 18f)
+                            });
+                        }
+                        using (Pen white = new Pen(Color.FromArgb(255, 255, 255, 255), 2.2f))
+                        {
+                            white.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                            white.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                            g.DrawLine(white, 18f, 18f, 24f, 18f);
+                            g.DrawLine(white, 24f, 18f, 24f, 9f);
+                        }
+                        using (Brush node = new SolidBrush(Color.FromArgb(255, 255, 255, 255)))
+                            g.FillEllipse(node, 6.5f, 21.5f, 3f, 3f);
+                        using (Brush node = new SolidBrush(Color.FromArgb(255, 10, 132, 255)))
+                            g.FillEllipse(node, 22.5f, 7.5f, 3f, 3f);
                     }
-                    using (Pen white = new Pen(Color.FromArgb(255, 255, 255, 255), 2.2f))
-                    {
-                        white.StartCap = System.Drawing.Drawing2D.LineCap.Round;
-                        white.EndCap = System.Drawing.Drawing2D.LineCap.Round;
-                        g.DrawLine(white, 18f, 18f, 24f, 18f);
-                        g.DrawLine(white, 24f, 18f, 24f, 9f);
-                    }
-                    using (Brush node = new SolidBrush(Color.FromArgb(255, 255, 255, 255)))
-                        g.FillEllipse(node, 6.5f, 21.5f, 3f, 3f);
-                    using (Brush node = new SolidBrush(Color.FromArgb(255, 10, 132, 255)))
-                        g.FillEllipse(node, 22.5f, 7.5f, 3f, 3f);
+                    trayIconHandle = bmp.GetHicon();
+                    trayIconObject = Icon.FromHandle(trayIconHandle);
                 }
-                trayIconHandle = bmp.GetHicon();
-                trayIconObject = Icon.FromHandle(trayIconHandle);
             }
             trayIcon.Icon = trayIconObject;
 

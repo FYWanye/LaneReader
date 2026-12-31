@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -115,6 +116,58 @@ namespace LaneReader
                 TextFormatFlags.WordBreak).Height;
             MeasureCache[key] = height;
             return height;
+        }
+
+        // Brand assets embedded by build.bat under LaneReader.* manifest names. Images and
+        // icons are cached for the process lifetime so rebuilding a page never re-decodes PNG
+        // data and controls sharing the logo never dispose each other's image.
+        private static readonly Dictionary<string, Image> ImageCache = new Dictionary<string, Image>();
+        private static readonly Dictionary<string, Icon> IconCache = new Dictionary<string, Icon>();
+
+        public static Bitmap LoadResourceBitmap(string resourceName)
+        {
+            Image cached;
+            if (ImageCache.TryGetValue(resourceName, out cached)) return cached as Bitmap;
+            try
+            {
+                Stream stream = typeof(UiTheme).Assembly.GetManifestResourceStream(resourceName);
+                if (stream == null) { ImageCache[resourceName] = null; return null; }
+                using (stream)
+                using (Image source = Image.FromStream(stream))
+                {
+                    Bitmap copy = new Bitmap(source);
+                    ImageCache[resourceName] = copy;
+                    return copy;
+                }
+            }
+            catch
+            {
+                ImageCache[resourceName] = null;
+                return null;
+            }
+        }
+
+        public static Icon LoadResourceIcon(string resourceName, int size)
+        {
+            string key = resourceName + "|" + size;
+            Icon cached;
+            if (IconCache.TryGetValue(key, out cached)) return cached;
+            try
+            {
+                Stream stream = typeof(UiTheme).Assembly.GetManifestResourceStream(resourceName);
+                if (stream == null) { IconCache[key] = null; return null; }
+                using (stream)
+                {
+                    Icon icon = size > 0 ? new Icon(stream, size, size) : new Icon(stream);
+                    IconCache[key] = icon;
+                    return icon;
+                }
+            }
+            catch
+            {
+                IconCache[key] = null;
+                return null;
+            }
         }
 
         /// <summary>Linear interpolate between two ARGB colours; t is clamped to [0,1].</summary>

@@ -26,7 +26,7 @@ namespace LaneReader
         public delegate void ApplyDelegate(OverlaySettings s);
         public event ApplyDelegate Applied;
 
-        private const string AppVersion = "v1.1.0";
+        private const string AppVersion = "v1.2.0";
         private const string AppAuthor = "FY_Wanye";
         private const string ProjectUrl = "https://github.com/FYWanye/LaneReader";
 
@@ -62,6 +62,13 @@ namespace LaneReader
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int attributeValue, int attributeSize);
 
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        private const int WM_SETICON = 0x0080;
+        private const int IconResourceSmall = 0;
+        private const int IconResourceBig = 1;
+
         private const int DwmImmersiveDarkMode = 20;        // Windows 10 20H1+ / Windows 11
         private const int DwmImmersiveDarkModeLegacy = 19;  // Windows 10 1809..1903
 
@@ -84,6 +91,20 @@ namespace LaneReader
         {
             base.OnHandleCreated(e);
             ApplyDarkTitleBar();
+            ApplyWindowIcons();
+        }
+
+        /// <summary>
+        /// Sends the embedded 16px and 32px icon frames to the caption and taskbar slots so
+        /// both sizes render native instead of being scaled from one bitmap. Icons are owned
+        /// by the UiTheme cache and must not be disposed here.
+        /// </summary>
+        private void ApplyWindowIcons()
+        {
+            Icon small = UiTheme.LoadResourceIcon("LaneReader.lanereader.ico", 16);
+            Icon big = UiTheme.LoadResourceIcon("LaneReader.lanereader.ico", 32);
+            if (small != null) SendMessage(Handle, WM_SETICON, (IntPtr)IconResourceSmall, small.Handle);
+            if (big != null) SendMessage(Handle, WM_SETICON, (IntPtr)IconResourceBig, big.Handle);
         }
 
         public SettingsForm(OverlaySettings initial)
@@ -96,7 +117,9 @@ namespace LaneReader
             MaximizeBox = true;
             MinimizeBox = false;
             ShowInTaskbar = true;
-            ShowIcon = false;   // drop the default WinForms app icon from the dark caption
+            ShowIcon = true;   // keep the embedded LaneReader icon in the dark caption
+            Icon appIcon = UiTheme.LoadResourceIcon("LaneReader.lanereader.ico", 32);
+            if (appIcon != null) Icon = appIcon;
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96f, 96f);
@@ -190,17 +213,35 @@ namespace LaneReader
             }
             // Brand header added last so it docks to the very top, clear of the nav buttons.
             var header = new Panel { Dock = DockStyle.Top, Height = 78, BackColor = UiTheme.Sidebar };
-            var appName = new Label
-            {
-                Text = "LaneReader", AutoSize = true, ForeColor = UiTheme.Text,
-                Font = brandFont, Location = new Point(2, 18), BackColor = UiTheme.Sidebar
-            };
+            Bitmap logo = UiTheme.LoadResourceBitmap("LaneReader.logo.png");
             var appKind = new Label
             {
                 Text = "读谱辅助", AutoSize = true, ForeColor = UiTheme.Muted,
-                Font = baseFont, Location = new Point(2, 46), BackColor = UiTheme.Sidebar
+                BackColor = UiTheme.Sidebar
             };
-            header.Controls.Add(appName);
+            if (logo != null)
+            {
+                var logoBox = new PictureBox
+                {
+                    Image = logo, SizeMode = PictureBoxSizeMode.Zoom,
+                    Size = new Size(140, 41), Location = new Point(0, 12),
+                    BackColor = UiTheme.Sidebar, TabStop = false
+                };
+                appKind.Font = baseFont;
+                appKind.Location = new Point(2, 56);
+                header.Controls.Add(logoBox);
+            }
+            else
+            {
+                var appName = new Label
+                {
+                    Text = "LaneReader", AutoSize = true, ForeColor = UiTheme.Text,
+                    Font = brandFont, Location = new Point(2, 18), BackColor = UiTheme.Sidebar
+                };
+                appKind.Font = baseFont;
+                appKind.Location = new Point(2, 46);
+                header.Controls.Add(appName);
+            }
             header.Controls.Add(appKind);
             navPanel.Controls.Add(header);
             Controls.Add(navPanel);
@@ -784,7 +825,11 @@ namespace LaneReader
             // Measure each paragraph once. The height is reused both for the card height and
             // for the label itself, so building the page never runs TextRenderer twice per
             // block; repeated visits hit the shared measurement cache in UiTheme.
-            int hProduct = MeasureAbout("LaneReader", appFont, w);
+            const int iconSize = 44;
+            const int iconGap = 12;
+            int titleX = 18 + iconSize + iconGap;
+            int titleW = w - iconSize - iconGap;
+            int hProduct = MeasureAbout("LaneReader", appFont, titleW);
             int hVersion = MeasureAbout("版本 " + AppVersion + "  ·  作者 " + AppAuthor, baseFont, w);
             int hIntro = MeasureAbout(intro, baseFont, w);
             int hFeaturesHead = MeasureAbout("主要功能", headFont, w);
@@ -795,9 +840,10 @@ namespace LaneReader
             int hLink = MeasureAbout(ProjectUrl, baseFont, w);
             int hThanksHead = MeasureAbout("致谢", headFont, w);
             int hThanks = MeasureAbout(thanks, baseFont, w);
+            int productRow = Math.Max(iconSize, hProduct);
 
             int contentBottom = y
-                + hProduct + 6
+                + productRow + 6
                 + hVersion + 14
                 + hIntro + 16
                 + hFeaturesHead + 8
@@ -813,7 +859,21 @@ namespace LaneReader
             Head(about, "关于");
             about.SuspendLayout();
 
-            y = AddAboutText(about, "LaneReader", appFont, UiTheme.Text, w, y, hProduct, 6);
+            Bitmap appIconImage = UiTheme.LoadResourceBitmap("LaneReader.icon.png");
+            if (appIconImage != null)
+            {
+                var iconBox = new PictureBox
+                {
+                    Image = appIconImage, SizeMode = PictureBoxSizeMode.Zoom,
+                    Location = new Point(18, y + Math.Max(0, (productRow - iconSize) / 2)),
+                    Size = new Size(iconSize, iconSize),
+                    BackColor = UiTheme.Card, TabStop = false
+                };
+                about.Controls.Add(iconBox);
+            }
+            int titleY = y + Math.Max(0, (productRow - hProduct) / 2);
+            AddAboutTextAt(about, "LaneReader", appFont, UiTheme.Text, titleX, titleY, titleW, hProduct);
+            y += productRow + 6;
             y = AddAboutText(about, "版本 " + AppVersion + "  ·  作者 " + AppAuthor, baseFont, UiTheme.TextSecondary, w, y, hVersion, 14);
             y = AddAboutText(about, intro, baseFont, UiTheme.Text, w, y, hIntro, 16);
             y = AddAboutText(about, "主要功能", headFont, UiTheme.Text, w, y, hFeaturesHead, 8);
@@ -848,15 +908,20 @@ namespace LaneReader
 
         private static int AddAboutText(Panel card, string text, Font font, Color color, int width, int y, int height, int gapAfter)
         {
+            AddAboutTextAt(card, text, font, color, 18, y, width, height);
+            return y + height + gapAfter;
+        }
+
+        private static void AddAboutTextAt(Panel card, string text, Font font, Color color, int x, int y, int width, int height)
+        {
             var label = new Label
             {
                 Text = text, AutoSize = false,
-                Location = new Point(18, y), Size = new Size(width, height),
+                Location = new Point(x, y), Size = new Size(width, height),
                 ForeColor = color, BackColor = UiTheme.Card,
                 Font = font, TextAlign = ContentAlignment.TopLeft
             };
             card.Controls.Add(label);
-            return y + height + gapAfter;
         }
 
         private static int MeasureAbout(string text, Font font, int width)

@@ -401,7 +401,7 @@ namespace LaneReader
             }
             catch (UnauthorizedAccessException)
             {
-                throw new Exception("没有权限修改游戏文件。请以管理员身份运行本软件，或把游戏安装到无需管理员权限的目录。");
+                throw new Exception("没有权限修改游戏文件。请右键以管理员身份运行本程序后再修复。");
             }
             catch (Exception ex)
             {

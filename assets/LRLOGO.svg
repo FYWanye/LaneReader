@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 280" width="960" height="280">
+  <!-- 深色底：#121212（如需透明底可删除此行） -->
+  <rect width="960" height="280" rx="36" fill="#121212"/>
+
+  <!-- 左侧：LR 图形图标 -->
+  <g transform="translate(68, 56) scale(0.56)">
+    <!-- 字母 L：#0A84FF -->
+    <path d="M 0 0 
+             L 62 0 
+             L 62 215 
+             Q 62 238 85 238 
+             L 178 238 
+             L 218 300 
+             L 78 300 
+             Q 0 300 0 222 
+             Z" 
+          fill="#0A84FF"/>
+    <!-- 字母 R：#FFFFFF -->
+    <path d="M 78 0 
+             L 246 0 
+             C 305 0 338 35 338 88 
+             C 338 134 310 166 266 176 
+             L 336 300 
+             L 262 300 
+             L 198 182 
+             L 132 182 
+             L 132 126 
+             L 234 126 
+             C 258 126 272 112 272 88 
+             C 272 64 258 54 234 54 
+             L 78 54 
+             Z" 
+          fill="#FFFFFF"/>
+  </g>
+
+  <!-- 右侧：LaneReader 全称文字 -->
+  <text x="302" y="176" 
+        font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" 
+        font-size="94" 
+        font-weight="700" 
+        letter-spacing="-1.5">
+    <tspan fill="#FFFFFF">Lane</tspan><tspan fill="#0A84FF">Reader</tspan>
+  </text>
+</svg>

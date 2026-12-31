@@ -323,7 +323,7 @@ internal static class LayoutTests
                 allText += control.Text + "\n";
             string[] required =
             {
-                "LaneReader", "v1.1.0", "FY_Wanye", "MIT",
+                "LaneReader", "v1.2.0", "FY_Wanye", "MIT",
                 "https://github.com/FYWanye/LaneReader", "致谢", "主要功能"
             };
             foreach (string needle in required)
