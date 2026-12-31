@@ -589,26 +589,26 @@ namespace LaneReader
             return row;
         }
 
-        private NumericUpDown Number(string tag, int min, int max, int value)
+        private FieldBox Number(string tag, int min, int max, int value)
         {
             var n = new DarkNumericUpDown
             {
                 Minimum = min, Maximum = max, Value = Math.Max(min, Math.Min(max, value)),
-                Width = 86, Height = 32, Tag = tag, AccessibleName = tag
+                Tag = tag, AccessibleName = tag
             };
-            return n;
+            return new FieldBox(n) { Size = new Size(86, 32), BackColor = CardBg };
         }
 
-        private DarkNumericUpDown DecimalNumber(string tag, double min, double max, double value, int decimals, double increment)
+        private FieldBox DecimalNumber(string tag, double min, double max, double value, int decimals, double increment)
         {
             var n = new DarkNumericUpDown
             {
                 Minimum = (decimal)min, Maximum = (decimal)max,
                 DecimalPlaces = decimals, Increment = (decimal)increment,
-                Width = 86, Height = 32, Tag = tag, AccessibleName = tag
+                Tag = tag, AccessibleName = tag
             };
             n.Value = Math.Max(n.Minimum, Math.Min(n.Maximum, (decimal)value));
-            return n;
+            return new FieldBox(n) { Size = new Size(86, 32), BackColor = CardBg };
         }
 
         private ModernCheckBox Toggle(string tag, bool value)
@@ -649,13 +649,15 @@ namespace LaneReader
         {
             var group = new TableLayoutPanel
             {
-                Size = new Size(226, 34), ColumnCount = 5, RowCount = 1,
+                Size = new Size(242, 32), ColumnCount = 4, RowCount = 1,
                 BackColor = CardBg, Margin = Padding.Empty, Padding = Padding.Empty
             };
-            SetColumns(group, Abs(82), Abs(26), Abs(82), Abs(26), Pct(100));
-            NumericUpDown width = Number("width", OverlaySettings.SizeMin, OverlaySettings.SizeMax, cfg.W);
-            NumericUpDown height = Number("height", OverlaySettings.SizeMin, OverlaySettings.SizeMax, cfg.H);
+            SetColumns(group, Abs(86), Abs(26), Abs(86), Abs(44));
+            group.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            FieldBox width = Number("width", OverlaySettings.SizeMin, OverlaySettings.SizeMax, cfg.W);
+            FieldBox height = Number("height", OverlaySettings.SizeMin, OverlaySettings.SizeMax, cfg.H);
             width.Dock = DockStyle.Fill; height.Dock = DockStyle.Fill;
+            width.Margin = Padding.Empty; height.Margin = Padding.Empty;
             group.Controls.Add(width, 0, 0);
             group.Controls.Add(UnitLabel("宽"), 1, 0);
             group.Controls.Add(height, 2, 0);
@@ -676,15 +678,22 @@ namespace LaneReader
         {
             var group = new TableLayoutPanel
             {
-                Size = new Size(226, 34), ColumnCount = 4, RowCount = 1,
+                Size = new Size(216, 32), ColumnCount = 3, RowCount = 1,
                 BackColor = CardBg, Margin = Padding.Empty, Padding = Padding.Empty
             };
-            SetColumns(group, Abs(82), Abs(44), Abs(82), Pct(100));
-            NumericUpDown title = Number("hdrFontSize", OverlaySettings.FontSizeMin, OverlaySettings.FontSizeMax, cfg.HdrFontSize);
-            NumericUpDown status = Number("subFontSize", OverlaySettings.FontSizeMin, OverlaySettings.FontSizeMax, cfg.SubFontSize);
+            SetColumns(group, Abs(86), Abs(44), Abs(86));
+            group.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            FieldBox title = Number("hdrFontSize", OverlaySettings.FontSizeMin, OverlaySettings.FontSizeMax, cfg.HdrFontSize);
+            FieldBox status = Number("subFontSize", OverlaySettings.FontSizeMin, OverlaySettings.FontSizeMax, cfg.SubFontSize);
             title.Dock = DockStyle.Fill; status.Dock = DockStyle.Fill;
-            title.Enabled = status.Enabled = master.Checked;
-            master.CheckedChanged += delegate { title.Enabled = status.Enabled = master.Checked; };
+            title.Margin = Padding.Empty; status.Margin = Padding.Empty;
+            title.Enabled = title.Inner.Enabled = master.Checked;
+            status.Enabled = status.Inner.Enabled = master.Checked;
+            master.CheckedChanged += delegate
+            {
+                title.Enabled = title.Inner.Enabled = master.Checked;
+                status.Enabled = status.Inner.Enabled = master.Checked;
+            };
             group.Controls.Add(title, 0, 0);
             group.Controls.Add(UnitLabel("标题"), 1, 0);
             group.Controls.Add(status, 2, 0);

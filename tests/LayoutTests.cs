@@ -52,6 +52,8 @@ internal static class LayoutTests
         Run("Dynamic text uses grayscale SourceOver compositing", DynamicTextUsesGrayscaleSourceOver);
         Run("Switching sections disposes the previous cards", SwitchingSectionsDisposesPreviousCards);
         Run("Every settings page avoids horizontal overflow", EverySettingsSectionFitsItsCards);
+        Run("Slider drags clamp at both ends and stay inside the card", SliderDragClampsAtBothEnds);
+        Run("Numeric editors hide arrow buttons inside rounded fields", NumericEditorsHideArrowsInRoundedFields);
         Run("Skin section exposes archive and PNG import", SkinSectionExposesFileImport);
         Run("Skin section can restore the built-in skin", SkinSectionCanRestoreBuiltIn);
         Run("Inner roll checkbox selects inner-roll behavior", InnerRollCheckboxMapsToInnerRoll);
@@ -1188,9 +1190,170 @@ internal static class LayoutTests
                             button.Text + " child extends beyond card: \"" + child.Text +
                             "\" right=" + child.Right + ", card.width=" + card.ClientSize.Width);
                     }
+                    foreach (Control nested in card.Controls)
+                        AssertDescendantsFitCard(button.Text, nested, 0, card.ClientSize.Width);
                 }
             }
         }
+    }
+
+    private static void AssertDescendantsFitCard(string page, Control control, int parentX, int cardWidth)
+    {
+        int x = parentX + control.Left;
+        Assert(x + control.Width <= cardWidth,
+            page + " " + control.GetType().Name + " extends beyond card: " + control.Text +
+            " right=" + (x + control.Width) + ", card.width=" + cardWidth);
+        foreach (Control child in control.Controls)
+            AssertDescendantsFitCard(page, child, x, cardWidth);
+    }
+
+    private static void SliderDragClampsAtBothEnds()
+    {
+        using (SettingsForm form = ShowSettingsForm(new OverlaySettings()))
+        {
+            ShowSettingsPage(form, 0);
+            ModernSlider slider = null;
+            foreach (Control control in DescendantsAndSelf(form))
+            {
+                ModernSlider candidate = control as ModernSlider;
+                if (candidate != null)
+                {
+                    slider = candidate;
+                    break;
+                }
+            }
+            Assert(slider != null, "no slider was created on the appearance page");
+            SliderValuePair pair = slider.Parent as SliderValuePair;
+            Assert(pair != null, "slider does not live in a SliderValuePair");
+            Control pairHost = pair.Parent;
+            Assert(pairHost != null, "slider row has no host");
+            Assert(pair.Right <= pairHost.ClientSize.Width,
+                "slider row right=" + pair.Right + " exceeds its host width=" + pairHost.ClientSize.Width);
+            Assert(slider.Right <= pair.ClientSize.Width,
+                "slider right=" + slider.Right + " exceeds its pair width=" + pair.ClientSize.Width);
+
+            int oldMin = slider.Minimum;
+            int oldMax = slider.Maximum;
+            slider.Minimum = 10;
+            slider.Maximum = 90;
+            slider.Value = 50;
+            Assert(slider.Value == 50, "slider did not accept an in-range value");
+
+            MethodInfo down = typeof(ModernSlider).GetMethod("OnMouseDown", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo move = typeof(ModernSlider).GetMethod("OnMouseMove", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo up = typeof(ModernSlider).GetMethod("OnMouseUp", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert(down != null && move != null && up != null, "slider mouse handlers were not found");
+
+            down.Invoke(slider, new object[] { new MouseEventArgs(MouseButtons.Left, 1, -4000, slider.Height / 2, 0) });
+            Assert(slider.Value == 10, "drag past the left edge did not clamp to Minimum: " + slider.Value);
+            move.Invoke(slider, new object[] { new MouseEventArgs(MouseButtons.Left, 1, -4000, slider.Height / 2, 0) });
+            Assert(slider.Value == 10, "move past the left edge did not clamp to Minimum: " + slider.Value);
+            up.Invoke(slider, new object[] { new MouseEventArgs(MouseButtons.Left, 1, -4000, slider.Height / 2, 0) });
+            Assert(!slider.Capture, "slider kept mouse capture after the left drag was released");
+
+            down.Invoke(slider, new object[] { new MouseEventArgs(MouseButtons.Left, 1, 4000, slider.Height / 2, 0) });
+            Assert(slider.Value == 90, "drag past the right edge did not clamp to Maximum: " + slider.Value);
+            move.Invoke(slider, new object[] { new MouseEventArgs(MouseButtons.Left, 1, 4000, slider.Height / 2, 0) });
+            Assert(slider.Value == 90, "move past the right edge did not clamp to Maximum: " + slider.Value);
+            up.Invoke(slider, new object[] { new MouseEventArgs(MouseButtons.Left, 1, 4000, slider.Height / 2, 0) });
+            Assert(!slider.Capture, "slider kept mouse capture after the right drag was released");
+
+            slider.Value = 500;
+            Assert(slider.Value == 90, "setting a value above Maximum did not clamp: " + slider.Value);
+            slider.Value = -50;
+            Assert(slider.Value == 10, "setting a value below Minimum did not clamp: " + slider.Value);
+
+            slider.Minimum = oldMin;
+            slider.Maximum = oldMax;
+        }
+    }
+
+    private static void NumericEditorsHideArrowsInRoundedFields()
+    {
+        using (SettingsForm form = ShowSettingsForm(new OverlaySettings()))
+        {
+            ShowSettingsPage(form, 0);
+            string[] appearanceTags = { "width", "height", "noteHeight", "targetFps", "opacity", "approach", "hdrFontSize", "subFontSize" };
+            foreach (string tag in appearanceTags) AssertRoundedNumeric(form, tag);
+            ShowSettingsPage(form, 2);
+            string[] plannerTags = { "resetMs", "rollWindow", "mergeMs" };
+            foreach (string tag in plannerTags) AssertRoundedNumeric(form, tag);
+
+            ShowSettingsPage(form, 0);
+            Label widthLabel = FindLabel(form, "宽");
+            Label heightLabel = FindLabel(form, "高 px");
+            NumericUpDown width = FindTagged<NumericUpDown>(form, "width");
+            NumericUpDown height = FindTagged<NumericUpDown>(form, "height");
+            Assert(widthLabel != null && heightLabel != null, "window size labels were not found");
+            Assert(width != null && height != null, "window size fields were not found");
+            Control widthField = width.Parent;
+            Control heightField = height.Parent;
+            Assert(widthField != null && heightField != null, "window size fields have no rounded shell");
+            Assert(widthField != heightField, "window width and height share one shell");
+            Assert(widthField.Top == heightField.Top && widthField.Bottom == heightField.Bottom,
+                "window width and height fields are not aligned on one row");
+            Assert(widthField.Height == 32 && heightField.Height == 32,
+                "window size fields should be 32 px tall, got " + widthField.Height + "/" + heightField.Height);
+            Assert(widthField.Right <= widthLabel.Left, "width field overlaps the width label");
+            Assert(widthLabel.Right <= heightField.Left, "width label overlaps the height field");
+            Assert(heightField.Right <= heightLabel.Left, "height field overlaps the height label");
+            Assert(widthLabel.Width >= TextRenderer.MeasureText(widthLabel.Text, widthLabel.Font).Width,
+                "width label text is clipped: width=" + widthLabel.Width);
+            Assert(heightLabel.Width >= TextRenderer.MeasureText(heightLabel.Text, heightLabel.Font).Width,
+                "height label text is clipped: width=" + heightLabel.Width);
+        }
+    }
+
+    private static void AssertRoundedNumeric(SettingsForm form, string tag)
+    {
+        NumericUpDown numeric = FindTagged<NumericUpDown>(form, tag);
+        Assert(numeric != null, "numeric setting was not found: " + tag);
+        FieldBox field = numeric.Parent as FieldBox;
+        Assert(field != null, "numeric setting is not wrapped in a FieldBox: " + tag);
+        Assert(field.Inner == numeric, "FieldBox does not host its numeric setting: " + tag);
+        Assert(field.Height == 32, "numeric field height=" + field.Height + ", expected 32: " + tag);
+        int expectedWidth = string.Equals(tag, "opacity", StringComparison.Ordinal) ||
+            string.Equals(tag, "approach", StringComparison.Ordinal) ? 68 : 86;
+        Assert(field.Width == expectedWidth, "numeric field width=" + field.Width + ", expected " + expectedWidth + ": " + tag);
+        Assert(numeric.Left >= 0 && numeric.Top >= 0 &&
+            numeric.Right <= field.ClientSize.Width && numeric.Bottom <= field.ClientSize.Height,
+            "numeric editor spills outside its rounded field: " + tag + " bounds=" + numeric.Bounds +
+            ", field=" + field.ClientSize);
+        foreach (Control child in numeric.Controls)
+        {
+            Assert(!(child is Button), "numeric editor still contains a spinner button: " + tag);
+            if (child is TextBox) continue;
+            Assert(!child.Visible, "numeric editor exposes a system spinner: " + tag +
+                ", child=" + child.GetType().Name);
+        }
+        TextBox text = FindFirstTextBox(numeric);
+        Assert(text != null, "numeric editor has no editable text box: " + tag);
+        Assert(text.Visible, "numeric editor text box is hidden: " + tag);
+        Assert(text.Left >= 0 && text.Top >= 0 && text.Right <= numeric.Width && text.Bottom <= numeric.Height,
+            "numeric text box spills outside its editor: " + tag + " text=" + text.Bounds +
+            ", editor=" + numeric.Size);
+    }
+
+    private static TextBox FindFirstTextBox(Control parent)
+    {
+        foreach (Control child in parent.Controls)
+        {
+            TextBox box = child as TextBox;
+            if (box != null) return box;
+            TextBox nested = FindFirstTextBox(child);
+            if (nested != null) return nested;
+        }
+        return null;
+    }
+
+    private static Label FindLabel(Control root, string text)
+    {
+        foreach (Control control in DescendantsAndSelf(root))
+        {
+            Label label = control as Label;
+            if (label != null && label.Text == text) return label;
+        }
+        return null;
     }
 
     private static void SkinSectionExposesFileImport()

@@ -14,6 +14,8 @@ namespace LaneReader
         private readonly Panel editorHost;
         private readonly bool child;
         private Control editor;
+        private int editorWidth;
+        private int editorHeight;
 
         public SettingRow(string title, string description, bool indented)
         {
@@ -62,7 +64,9 @@ namespace LaneReader
         {
             editor = value;
             if (editor == null) return;
-            editor.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            editorWidth = Math.Max(44, value.Width);
+            editorHeight = Math.Max(12, value.Height);
+            editor.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             editorHost.Controls.Add(editor);
             editor.EnabledChanged += delegate
             {
@@ -76,16 +80,17 @@ namespace LaneReader
         private void LayoutRow()
         {
             if (titleLabel == null || editorHost == null) return;
-            int editorWidth = editor != null ? Math.Max(44, editor.Width) : 44;
+            int preferredWidth = editor != null ? Math.Max(44, editorWidth) : 44;
             int left = child ? 40 : 18;
-            int editorX = Width - editorWidth - 18;
+            int editorX = Width - preferredWidth - 18;
             int labelWidth = Math.Max(120, (int)(Width * 0.40f));
             if (editorX - left < labelWidth + 14) labelWidth = Math.Max(80, editorX - left - 14);
             editorHost.SetBounds(editorX, 0, Math.Max(44, Width - editorX - 18), Height);
             if (editor != null)
             {
-                int h = Math.Min(editor.Height, Height - 12);
-                editor.Location = new Point(Math.Max(0, editorHost.Width - editor.Width), (Height - h) / 2);
+                int h = Math.Min(editorHeight, Math.Max(12, Height - 12));
+                int w = Math.Min(preferredWidth, editorHost.Width);
+                editor.SetBounds(Math.Max(0, editorHost.Width - w), (Height - h) / 2, w, h);
             }
             int textWidth = labelWidth;
             titleLabel.SetBounds(left, string.IsNullOrEmpty(descriptionLabel.Text) ? 0 : 7,
@@ -144,37 +149,31 @@ namespace LaneReader
         }
     }
 
-    /// <summary>Dark rounded numeric editor (7px), including its spin buttons.</summary>
+    /// <summary>
+    /// Borderless dark numeric editor without any step buttons. The field is hosted inside a
+    /// FieldBox that provides the shared rounded shell and focus border.
+    /// </summary>
     public sealed class DarkNumericUpDown : NumericUpDown
     {
         private readonly TextBox textBox;
-        private readonly SpinButton upButton;
-        private readonly SpinButton downButton;
 
         public DarkNumericUpDown()
         {
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.ResizeRedraw, true);
             BorderStyle = BorderStyle.None;
             BackColor = UiTheme.Field;
             ForeColor = UiTheme.Text;
             Font = UiTheme.MakeFont(9.75f, FontStyle.Regular);
             TextAlign = HorizontalAlignment.Center;
-            Height = 32;
             textBox = FindNativeTextBox(this);
             if (textBox != null)
             {
                 textBox.BorderStyle = BorderStyle.None;
                 textBox.BackColor = UiTheme.Field;
                 textBox.ForeColor = UiTheme.Text;
-                textBox.Enter += delegate { Invalidate(); };
-                textBox.Leave += delegate { Invalidate(); };
+                textBox.ShortcutsEnabled = true;
             }
-            upButton = new SpinButton(true) { Dock = DockStyle.Right, Width = 16 };
-            downButton = new SpinButton(false) { Dock = DockStyle.Right, Width = 16 };
-            upButton.Click += delegate { if (Enabled) UpButton(); };
-            downButton.Click += delegate { if (Enabled) DownButton(); };
-            Controls.Add(upButton);
-            Controls.Add(downButton);
             UpdateTextColor();
         }
 
@@ -184,18 +183,21 @@ namespace LaneReader
             HideNativeSpinButtons();
         }
 
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (textBox != null && Enabled && !textBox.Focused) textBox.Focus();
+        }
+
         /// <summary>
-        /// Hide the stock up/down arrow control (the first internal child of the native
-        /// NumericUpDown) so only our self-drawn dark step buttons remain. Editing still
-        /// goes through UpButton()/DownButton(), which are independent of the arrow
-        /// control's visibility.
+        /// Hide the stock up/down arrow control. The editor keeps working through the
+        /// UpDownEdit text box, so keyboard typing and range clamps stay intact.
         /// </summary>
         private void HideNativeSpinButtons()
         {
             foreach (Control c in Controls)
             {
                 if (ReferenceEquals(c, textBox)) continue;
-                if (c is SpinButton) continue;
                 c.Visible = false;
             }
         }
@@ -224,55 +226,8 @@ namespace LaneReader
         protected override void OnEnabledChanged(EventArgs e)
         {
             base.OnEnabledChanged(e);
-            if (upButton != null) upButton.Enabled = Enabled;
-            if (downButton != null) downButton.Enabled = Enabled;
             UpdateTextColor();
-            Invalidate(true);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-            bool focus = ContainsFocus;
-            UiTheme.DrawRound(e.Graphics, r, 8f, focus ? UiTheme.Accent : UiTheme.FieldBorder, focus ? 1.5f : 1f);
-        }
-
-        private sealed class SpinButton : Button
-        {
-            private readonly bool up;
-            private bool hover;
-
-            public SpinButton(bool increase)
-            {
-                up = increase;
-                SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                    ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-                FlatStyle = FlatStyle.Flat;
-                FlatAppearance.BorderSize = 0;
-                BackColor = UiTheme.Field;
-                TabStop = false;
-                Cursor = Cursors.Hand;
-            }
-
-            protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-            protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
-
-            protected override void OnPaint(PaintEventArgs e)
-            {
-                Graphics g = e.Graphics;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.Clear(hover && Enabled ? UiTheme.ButtonHover : UiTheme.Field);
-                float x = Width / 2f, y = Height / 2f;
-                using (Pen pen = new Pen(Enabled ? UiTheme.TextSecondary : UiTheme.Dim, 1.4f))
-                {
-                    pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
-                    g.DrawLines(pen, up
-                        ? new[] { new PointF(x - 3, y + 1), new PointF(x, y - 2), new PointF(x + 3, y + 1) }
-                        : new[] { new PointF(x - 3, y - 1), new PointF(x, y + 2), new PointF(x + 3, y - 1) });
-                }
-            }
+            Invalidate();
         }
     }
 
@@ -298,6 +253,7 @@ namespace LaneReader
             ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 70f));
             ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, string.IsNullOrEmpty(suffix) ? 0f : 30f));
+            RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             slider = new ModernSlider
             {
                 Minimum = min, Maximum = max, Value = Math.Max(min, Math.Min(max, value)),
@@ -307,13 +263,17 @@ namespace LaneReader
             {
                 Minimum = (decimal)min / scale, Maximum = (decimal)max / scale,
                 DecimalPlaces = decimals, Increment = decimals == 2 ? 0.05m : 1m,
-                Tag = tag, Dock = DockStyle.Fill, AccessibleName = tag
+                Tag = tag, AccessibleName = tag
             };
             number.Value = (decimal)slider.Value / scale;
             slider.ValueChanged += delegate { SyncFromSlider(); };
             number.ValueChanged += delegate { SyncFromNumber(); };
+            FieldBox numberBox = new FieldBox(number)
+            {
+                Dock = DockStyle.Fill, Margin = new Padding(2, 2, 0, 2), BackColor = UiTheme.Card
+            };
             Controls.Add(slider, 0, 0);
-            Controls.Add(number, 1, 0);
+            Controls.Add(numberBox, 1, 0);
             if (!string.IsNullOrEmpty(suffix)) Controls.Add(new Label
             {
                 Text = suffix, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
@@ -395,28 +355,48 @@ namespace LaneReader
 
         private void SetFromX(int x)
         {
-            const int pad = 7;
-            double fraction = Math.Max(0, Math.Min(1, (x - pad) / (double)Math.Max(1, Width - pad * 2)));
-            Value = minimum + (int)Math.Round(fraction * (maximum - minimum));
+            int left = 7;
+            int right = Math.Max(left + 1, Width - 7);
+            if (x < left) x = left;
+            if (x > right) x = right;
+            double fraction = (x - left) / (double)(right - left);
+            int next = minimum + (int)Math.Round(fraction * (maximum - minimum));
+            if (next < minimum) next = minimum;
+            if (next > maximum) next = maximum;
+            Value = next;
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (!Enabled || e.Button != MouseButtons.Left) return;
+            if (!Enabled || e.Button != MouseButtons.Left || Width <= 14) return;
             Focus(); dragging = true; Capture = true; SetFromX(e.X);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (dragging) SetFromX(e.X);
+            if (dragging && Enabled) SetFromX(e.X);
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
-            dragging = false; Capture = false;
+            if (e.Button != MouseButtons.Left) return;
+            dragging = false; Capture = false; Invalidate();
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (!Capture) dragging = false;
+        }
+
+        private void StopDragging()
+        {
+            if (!dragging && !Capture) return;
+            dragging = false;
+            Capture = false;
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
@@ -433,30 +413,43 @@ namespace LaneReader
 
         protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
         protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
-        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            if (!Enabled) StopDragging();
+            base.OnEnabledChanged(e);
+            Invalidate();
+        }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(BackColor);
+            if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+            g.SetClip(ClientRectangle);
             const int pad = 7;
+            const float radius = 6f;
+            float left = pad;
+            float right = Math.Max(left + 1f, Width - pad);
             float y = Height / 2f;
-            float trackWidth = Math.Max(1f, Width - pad * 2);
             float fraction = maximum == minimum ? 0f : (value - minimum) / (float)(maximum - minimum);
-            float thumbX = pad + trackWidth * fraction;
+            if (fraction < 0f) fraction = 0f;
+            if (fraction > 1f) fraction = 1f;
+            float thumbX = left + (right - left) * fraction;
+            if (thumbX < left) thumbX = left;
+            if (thumbX > right) thumbX = right;
             using (Pen track = new Pen(Enabled ? UiTheme.FieldBorder : UiTheme.CardBorder, 2f))
             {
                 track.StartCap = LineCap.Round; track.EndCap = LineCap.Round;
-                g.DrawLine(track, pad, y, Width - pad, y);
+                g.DrawLine(track, left, y, right, y);
             }
             using (Pen active = new Pen(Enabled ? UiTheme.Accent : UiTheme.Dim, 2f))
             {
                 active.StartCap = LineCap.Round; active.EndCap = LineCap.Round;
-                g.DrawLine(active, pad, y, thumbX, y);
+                g.DrawLine(active, left, y, thumbX, y);
             }
             using (SolidBrush thumb = new SolidBrush(Enabled ? UiTheme.Text : UiTheme.Dim))
-                g.FillEllipse(thumb, thumbX - 6f, y - 6f, 12f, 12f);
+                g.FillEllipse(thumb, thumbX - radius, y - radius, radius * 2f, radius * 2f);
             if (Focused && ShowFocusCues && Enabled)
                 UiTheme.DrawRound(g, new RectangleF(1, y - 10, Width - 2, 20), 4f, UiTheme.TextSecondary, 1f);
         }

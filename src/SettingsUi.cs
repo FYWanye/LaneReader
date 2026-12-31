@@ -1045,9 +1045,11 @@ namespace LaneReader
             if (Inner == null) return;
             int h;
             ComboBox combo = Inner as ComboBox;
+            NumericUpDown numeric = Inner as NumericUpDown;
             if (combo != null) h = combo.PreferredHeight;
-            else if (Inner is NumericUpDown) h = Height - 4;
+            else if (numeric != null) h = numeric.PreferredHeight;
             else h = Height - 8;
+            if (h > Height - 4) h = Height - 4;
             if (h < 10) h = 10;
             int y = (Height - h) / 2;
             Inner.SetBounds(9, y, Math.Max(10, Width - 18), h);
@@ -1073,7 +1075,7 @@ namespace LaneReader
         }
     }
 
-    /// <summary>A modern flat dropdown: rounded shell (7px), hover highlight, accent chevron.</summary>
+    /// <summary>A modern flat dropdown: rounded shell (8px), hover highlight, no arrow glyph.</summary>
     public sealed class ModernComboBox : Control
     {
         private readonly List<string> items = new List<string>();
@@ -1219,17 +1221,9 @@ namespace LaneReader
             bool focused = Focused;
             UiTheme.DrawRound(g, r, 8f, focused && Enabled ? UiTheme.Accent : UiTheme.FieldBorder, focused && Enabled ? 1.5f : 1f);
             string text = SelectedText;
-            Rectangle textRect = new Rectangle(10, 0, Math.Max(4, Width - 34), Height);
+            Rectangle textRect = new Rectangle(10, 0, Math.Max(4, Width - 20), Height);
             TextRenderer.DrawText(g, text, Font, textRect, Enabled ? UiTheme.Text : UiTheme.Muted,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
-            // Chevron
-            float cx = Width - 16f, cy = Height / 2f;
-            using (Pen p = new Pen(Enabled ? UiTheme.TextSecondary : UiTheme.Dim, 1.6f))
-            {
-                p.StartCap = System.Drawing.Drawing2D.LineCap.Round;
-                p.EndCap = System.Drawing.Drawing2D.LineCap.Round;
-                g.DrawLines(p, new PointF[] { new PointF(cx - 4f, cy - 2f), new PointF(cx, cy + 2f), new PointF(cx + 4f, cy - 2f) });
-            }
         }
 
         private sealed class DropRow : Control
