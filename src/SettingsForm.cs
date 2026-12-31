@@ -1070,6 +1070,14 @@ namespace LaneReader
         {
             Control c = FindTagged(tag);
             if (c == null) return;
+            DarkNumericUpDown numeric = c as DarkNumericUpDown;
+            if (numeric != null)
+            {
+                decimal d;
+                if (decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out d))
+                    numeric.Value = Math.Max(numeric.Minimum, Math.Min(numeric.Maximum, d));
+                return;
+            }
             if (c is TextBox) ((TextBox)c).Text = value;
             else if (c is ModernComboBox)
             {
@@ -1077,24 +1085,16 @@ namespace LaneReader
                 if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out index)) ((ModernComboBox)c).SelectedIndex = index;
             }
             else if (c is CheckBox) ((CheckBox)c).Checked = value == "1";
-            else if (c is NumericUpDown)
-            {
-                decimal d;
-                if (decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out d))
-                {
-                    NumericUpDown n = (NumericUpDown)c;
-                    ((NumericUpDown)c).Value = Math.Max(n.Minimum, Math.Min(n.Maximum, d));
-                }
-            }
         }
 
         private string GetTag(string tag)
         {
             Control c = FindTagged(tag);
+            DarkNumericUpDown numeric = c as DarkNumericUpDown;
+            if (numeric != null) return numeric.Value.ToString(CultureInfo.InvariantCulture);
             if (c is TextBox) return ((TextBox)c).Text;
             if (c is ModernComboBox) return ((ModernComboBox)c).SelectedIndex.ToString(CultureInfo.InvariantCulture);
             if (c is CheckBox) return ((CheckBox)c).Checked ? "1" : "0";
-            if (c is NumericUpDown) return ((NumericUpDown)c).Value.ToString(CultureInfo.InvariantCulture);
             return null;
         }
 

@@ -1001,7 +1001,7 @@ namespace LaneReader
         }
     }
 
-    /// <summary>Rounded dark input shell (7px) around a borderless TextBox / NumericUpDown / ComboBox.</summary>
+    /// <summary>Rounded dark input shell (8px) around a borderless TextBox / ComboBox.</summary>
     public sealed class FieldBox : Panel
     {
         public readonly Control Inner;
@@ -1018,9 +1018,11 @@ namespace LaneReader
             inner.BackColor = UiTheme.Field;
             inner.ForeColor = UiTheme.Text;
             TextBox tb = inner as TextBox;
-            if (tb != null) tb.BorderStyle = BorderStyle.None;
-            NumericUpDown nu = inner as NumericUpDown;
-            if (nu != null) { nu.BorderStyle = BorderStyle.None; nu.TextAlign = HorizontalAlignment.Left; }
+            if (tb != null)
+            {
+                tb.BorderStyle = BorderStyle.None;
+                tb.TextAlign = HorizontalAlignment.Left;
+            }
             ComboBox cb = inner as ComboBox;
             if (cb != null)
             {
@@ -1045,9 +1047,8 @@ namespace LaneReader
             if (Inner == null) return;
             int h;
             ComboBox combo = Inner as ComboBox;
-            NumericUpDown numeric = Inner as NumericUpDown;
             if (combo != null) h = combo.PreferredHeight;
-            else if (numeric != null) h = numeric.PreferredHeight;
+            else if (Inner is TextBox) h = ((TextBox)Inner).PreferredHeight;
             else h = Height - 8;
             if (h > Height - 4) h = Height - 4;
             if (h < 10) h = 10;

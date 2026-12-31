@@ -53,7 +53,8 @@ internal static class LayoutTests
         Run("Switching sections disposes the previous cards", SwitchingSectionsDisposesPreviousCards);
         Run("Every settings page avoids horizontal overflow", EverySettingsSectionFitsItsCards);
         Run("Slider drags clamp at both ends and stay inside the card", SliderDragClampsAtBothEnds);
-        Run("Numeric editors hide arrow buttons inside rounded fields", NumericEditorsHideArrowsInRoundedFields);
+        Run("Numeric editors are clean rounded text fields", NumericEditorsUseCleanRoundedTextFields);
+        Run("Numeric editors accept typing and clamp on leave", NumericEditorsAcceptTypingAndClamp);
         Run("Skin section exposes archive and PNG import", SkinSectionExposesFileImport);
         Run("Skin section can restore the built-in skin", SkinSectionCanRestoreBuiltIn);
         Run("Inner roll checkbox selects inner-roll behavior", InnerRollCheckboxMapsToInnerRoll);
@@ -239,8 +240,8 @@ internal static class LayoutTests
 
     private static void AssertNumericReadWrite(SettingsForm form, string tag)
     {
-        NumericUpDown editor = FindTagged<NumericUpDown>(form, tag);
-        Assert(editor != null, "numeric setting is not a NumericUpDown: " + tag);
+        DarkNumericUpDown editor = FindTagged<DarkNumericUpDown>(form, tag);
+        Assert(editor != null, "numeric setting is not a DarkNumericUpDown: " + tag);
         decimal next = editor.Value == editor.Minimum ? editor.Minimum + editor.Increment : editor.Value - editor.Increment;
         next = Math.Max(editor.Minimum, Math.Min(editor.Maximum, next));
         editor.Value = next;
@@ -336,7 +337,7 @@ internal static class LayoutTests
         original.ShowFps = false;
         using (SettingsForm form = ShowSettingsForm(original))
         {
-            NumericUpDown width = FindTagged<NumericUpDown>(form, "width");
+            DarkNumericUpDown width = FindTagged<DarkNumericUpDown>(form, "width");
             ModernCheckBox fps = FindTagged<ModernCheckBox>(form, "showFps");
             Assert(width != null && fps != null, "cancel test controls were not found");
             width.Value = 777;
@@ -348,7 +349,7 @@ internal static class LayoutTests
         }
         using (SettingsForm form = ShowSettingsForm(original))
         {
-            NumericUpDown width = FindTagged<NumericUpDown>(form, "width");
+            DarkNumericUpDown width = FindTagged<DarkNumericUpDown>(form, "width");
             ModernCheckBox fps = FindTagged<ModernCheckBox>(form, "showFps");
             width.Value = 778;
             fps.Checked = true;
@@ -907,8 +908,8 @@ internal static class LayoutTests
             form.Show();
             Application.DoEvents();
 
-            NumericUpDown height = FindTagged<NumericUpDown>(form, "height");
-            NumericUpDown noteHeight = FindTagged<NumericUpDown>(form, "noteHeight");
+            DarkNumericUpDown height = FindTagged<DarkNumericUpDown>(form, "height");
+            DarkNumericUpDown noteHeight = FindTagged<DarkNumericUpDown>(form, "noteHeight");
             Assert(height != null, "window height editor was not found");
             Assert(noteHeight != null, "note height editor was not found");
             Assert(height.Value == 777, "window height showed " + height.Value + ", expected 777");
@@ -931,12 +932,12 @@ internal static class LayoutTests
         {
             form.CreateControl();
             form.PerformLayout();
-            NumericUpDown opacity = FindTagged<NumericUpDown>(form, "opacity");
-            NumericUpDown width = FindTagged<NumericUpDown>(form, "width");
-            NumericUpDown fallTime = FindTagged<NumericUpDown>(form, "approach");
-            Assert(opacity != null, "opacity is not a NumericUpDown");
-            Assert(width != null, "window width is not a NumericUpDown");
-            Assert(fallTime != null, "note fall time is not a NumericUpDown");
+            DarkNumericUpDown opacity = FindTagged<DarkNumericUpDown>(form, "opacity");
+            DarkNumericUpDown width = FindTagged<DarkNumericUpDown>(form, "width");
+            DarkNumericUpDown fallTime = FindTagged<DarkNumericUpDown>(form, "approach");
+            Assert(opacity != null, "opacity is not a DarkNumericUpDown");
+            Assert(width != null, "window width is not a DarkNumericUpDown");
+            Assert(fallTime != null, "note fall time is not a DarkNumericUpDown");
 
             opacity.Value = 73;
             width.Value = 600;
@@ -1268,7 +1269,7 @@ internal static class LayoutTests
         }
     }
 
-    private static void NumericEditorsHideArrowsInRoundedFields()
+    private static void NumericEditorsUseCleanRoundedTextFields()
     {
         using (SettingsForm form = ShowSettingsForm(new OverlaySettings()))
         {
@@ -1282,8 +1283,8 @@ internal static class LayoutTests
             ShowSettingsPage(form, 0);
             Label widthLabel = FindLabel(form, "宽");
             Label heightLabel = FindLabel(form, "高 px");
-            NumericUpDown width = FindTagged<NumericUpDown>(form, "width");
-            NumericUpDown height = FindTagged<NumericUpDown>(form, "height");
+            DarkNumericUpDown width = FindTagged<DarkNumericUpDown>(form, "width");
+            DarkNumericUpDown height = FindTagged<DarkNumericUpDown>(form, "height");
             Assert(widthLabel != null && heightLabel != null, "window size labels were not found");
             Assert(width != null && height != null, "window size fields were not found");
             Control widthField = width.Parent;
@@ -1306,44 +1307,87 @@ internal static class LayoutTests
 
     private static void AssertRoundedNumeric(SettingsForm form, string tag)
     {
-        NumericUpDown numeric = FindTagged<NumericUpDown>(form, tag);
+        DarkNumericUpDown numeric = FindTagged<DarkNumericUpDown>(form, tag);
         Assert(numeric != null, "numeric setting was not found: " + tag);
         FieldBox field = numeric.Parent as FieldBox;
         Assert(field != null, "numeric setting is not wrapped in a FieldBox: " + tag);
         Assert(field.Inner == numeric, "FieldBox does not host its numeric setting: " + tag);
+        Assert(field.Controls.Count == 1, "numeric field shell hosts extra controls: " + tag +
+            ", count=" + field.Controls.Count);
+        Assert(numeric.Controls.Count == 0, "numeric editor still contains child controls: " + tag +
+            ", count=" + numeric.Controls.Count);
+        Assert(numeric is TextBox, "numeric editor is not a plain text field: " + tag);
+        Assert(numeric.BorderStyle == BorderStyle.None, "numeric editor still draws a native border: " + tag);
         Assert(field.Height == 32, "numeric field height=" + field.Height + ", expected 32: " + tag);
         int expectedWidth = string.Equals(tag, "opacity", StringComparison.Ordinal) ||
             string.Equals(tag, "approach", StringComparison.Ordinal) ? 68 : 86;
         Assert(field.Width == expectedWidth, "numeric field width=" + field.Width + ", expected " + expectedWidth + ": " + tag);
-        Assert(numeric.Left >= 0 && numeric.Top >= 0 &&
-            numeric.Right <= field.ClientSize.Width && numeric.Bottom <= field.ClientSize.Height,
+        Assert(numeric.Left == 9, "numeric editor left padding=" + numeric.Left + ", expected 9: " + tag);
+        Assert(numeric.Width == field.ClientSize.Width - 18, "numeric text area width=" + numeric.Width +
+            ", expected " + (field.ClientSize.Width - 18) + ": " + tag);
+        Assert(numeric.Top >= 0 && numeric.Bottom <= field.ClientSize.Height,
             "numeric editor spills outside its rounded field: " + tag + " bounds=" + numeric.Bounds +
             ", field=" + field.ClientSize);
-        foreach (Control child in numeric.Controls)
+        Assert(numeric.Top == (field.ClientSize.Height - numeric.Height) / 2,
+            "numeric editor is not vertically centered: " + tag + " top=" + numeric.Top +
+            ", height=" + numeric.Height + ", field=" + field.ClientSize.Height);
+        Assert(numeric.Text.Length > 0, "numeric editor does not show its value: " + tag);
+        int textWidth = TextRenderer.MeasureText(numeric.Text, numeric.Font).Width;
+        Assert(textWidth <= numeric.ClientSize.Width - 4, "numeric text '" + numeric.Text +
+            "' does not fit the text area: " + tag + " textWidth=" + textWidth +
+            ", editorWidth=" + numeric.Width);
+        foreach (Control child in DescendantsAndSelf(field))
         {
-            Assert(!(child is Button), "numeric editor still contains a spinner button: " + tag);
-            if (child is TextBox) continue;
-            Assert(!child.Visible, "numeric editor exposes a system spinner: " + tag +
+            Assert(!(child is Button), "numeric field contains a button: " + tag + ", child=" + child.GetType().Name);
+            Assert(!(child is UpDownBase), "numeric field contains a system numeric spinner: " + tag +
                 ", child=" + child.GetType().Name);
         }
-        TextBox text = FindFirstTextBox(numeric);
-        Assert(text != null, "numeric editor has no editable text box: " + tag);
-        Assert(text.Visible, "numeric editor text box is hidden: " + tag);
-        Assert(text.Left >= 0 && text.Top >= 0 && text.Right <= numeric.Width && text.Bottom <= numeric.Height,
-            "numeric text box spills outside its editor: " + tag + " text=" + text.Bounds +
-            ", editor=" + numeric.Size);
     }
 
-    private static TextBox FindFirstTextBox(Control parent)
+    private static void NumericEditorsAcceptTypingAndClamp()
     {
-        foreach (Control child in parent.Controls)
+        using (SettingsForm form = ShowSettingsForm(new OverlaySettings()))
         {
-            TextBox box = child as TextBox;
-            if (box != null) return box;
-            TextBox nested = FindFirstTextBox(child);
-            if (nested != null) return nested;
+            ShowSettingsPage(form, 0);
+            DarkNumericUpDown opacity = FindTagged<DarkNumericUpDown>(form, "opacity");
+            DarkNumericUpDown width = FindTagged<DarkNumericUpDown>(form, "width");
+            ModernSlider slider = null;
+            foreach (Control control in DescendantsAndSelf(form))
+            {
+                ModernSlider candidate = control as ModernSlider;
+                if (candidate != null) { slider = candidate; break; }
+            }
+            Assert(opacity != null && width != null && slider != null, "numeric typing fixtures were not found");
+
+            opacity.Text = "73";
+            Assert(opacity.Value == 73, "typing a valid value did not reach Value: " + opacity.Value);
+            Assert(slider.Value == 73, "typing a valid value did not sync the slider: " + slider.Value);
+
+            opacity.Text = "999";
+            Assert(opacity.Value == 73, "out-of-range text was accepted before commit: " + opacity.Value);
+            bool focused = opacity.Focus();
+            Assert(focused && opacity.Focused, "numeric editor could not take focus");
+            width.Focus();
+            Application.DoEvents();
+            Assert(opacity.Value == opacity.Maximum &&
+                opacity.Text == opacity.Maximum.ToString(CultureInfo.InvariantCulture),
+                "out-of-range text did not clamp on leave: value=" + opacity.Value + " text=" + opacity.Text);
+
+            width.Text = "50";
+            opacity.Focus();
+            Application.DoEvents();
+            Assert(width.Value == width.Minimum &&
+                width.Text == width.Minimum.ToString(CultureInfo.InvariantCulture),
+                "below-minimum text did not clamp to Minimum: value=" + width.Value + " text=" + width.Text);
+
+            decimal before = width.Value;
+            MethodInfo keyDown = typeof(Control).GetMethod("OnKeyDown", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert(keyDown != null, "Control.OnKeyDown was not found");
+            keyDown.Invoke(width, new object[] { new KeyEventArgs(Keys.Up) });
+            Assert(width.Value == before + width.Increment, "Up key did not step the value: " + width.Value);
+            keyDown.Invoke(width, new object[] { new KeyEventArgs(Keys.Down) });
+            Assert(width.Value == before, "Down key did not step the value back: " + width.Value);
         }
-        return null;
     }
 
     private static Label FindLabel(Control root, string text)

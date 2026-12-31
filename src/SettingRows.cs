@@ -150,89 +150,202 @@ namespace LaneReader
     }
 
     /// <summary>
-    /// Borderless dark numeric editor without any step buttons. The field is hosted inside a
-    /// FieldBox that provides the shared rounded shell and focus border.
+    /// Borderless dark numeric editor built on a plain TextBox: no child controls, no step
+    /// buttons and no reserved right-hand strip. The field is hosted inside a FieldBox that
+    /// provides the shared rounded shell and focus border.
     /// </summary>
-    public sealed class DarkNumericUpDown : NumericUpDown
+    public sealed class DarkNumericUpDown : TextBox
     {
-        private readonly TextBox textBox;
+        private decimal minimum;
+        private decimal maximum = 100m;
+        private decimal increment = 1m;
+        private decimal value;
+        private int decimalPlaces;
+        private bool syncing;
+
+        public event EventHandler ValueChanged;
 
         public DarkNumericUpDown()
         {
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
-                ControlStyles.ResizeRedraw, true);
+            AutoSize = false;
             BorderStyle = BorderStyle.None;
             BackColor = UiTheme.Field;
             ForeColor = UiTheme.Text;
             Font = UiTheme.MakeFont(9.75f, FontStyle.Regular);
-            TextAlign = HorizontalAlignment.Center;
-            textBox = FindNativeTextBox(this);
-            if (textBox != null)
+            TextAlign = HorizontalAlignment.Left;
+            ShortcutsEnabled = true;
+            MaxLength = 20;
+            syncing = true;
+            Text = FormatValue(value);
+            syncing = false;
+        }
+
+        public decimal Minimum
+        {
+            get { return minimum; }
+            set
             {
-                textBox.BorderStyle = BorderStyle.None;
-                textBox.BackColor = UiTheme.Field;
-                textBox.ForeColor = UiTheme.Text;
-                textBox.ShortcutsEnabled = true;
-            }
-            UpdateTextColor();
-        }
-
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
-            HideNativeSpinButtons();
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            base.OnMouseDown(e);
-            if (textBox != null && Enabled && !textBox.Focused) textBox.Focus();
-        }
-
-        /// <summary>
-        /// Hide the stock up/down arrow control. The editor keeps working through the
-        /// UpDownEdit text box, so keyboard typing and range clamps stay intact.
-        /// </summary>
-        private void HideNativeSpinButtons()
-        {
-            foreach (Control c in Controls)
-            {
-                if (ReferenceEquals(c, textBox)) continue;
-                c.Visible = false;
+                minimum = value;
+                if (maximum < minimum) maximum = minimum;
+                Value = this.value;
             }
         }
 
-        private static TextBox FindNativeTextBox(Control root)
+        public decimal Maximum
         {
-            foreach (Control c in root.Controls)
+            get { return maximum; }
+            set
             {
-                TextBox box = c as TextBox;
-                if (box != null) return box;
-                TextBox nested = FindNativeTextBox(c);
-                if (nested != null) return nested;
+                maximum = value < minimum ? minimum : value;
+                Value = this.value;
             }
-            return null;
         }
 
-        private void UpdateTextColor()
+        public decimal Increment
         {
-            if (textBox != null)
+            get { return increment; }
+            set { increment = value > 0m ? value : 1m; }
+        }
+
+        public int DecimalPlaces
+        {
+            get { return decimalPlaces; }
+            set
             {
-                textBox.BackColor = UiTheme.Field;
-                textBox.ForeColor = Enabled ? UiTheme.Text : UiTheme.Dim;
+                int next = value;
+                if (next < 0) next = 0;
+                if (next > 6) next = 6;
+                if (next == decimalPlaces) return;
+                decimalPlaces = next;
+                UpdateText();
             }
+        }
+
+        public decimal Value
+        {
+            get { return value; }
+            set
+            {
+                decimal clamped = Clamp(value);
+                bool changed = clamped != this.value;
+                this.value = clamped;
+                UpdateText();
+                if (changed) OnValueChanged();
+            }
+        }
+
+        private void OnValueChanged()
+        {
+            EventHandler handler = ValueChanged;
+            if (handler != null) handler(this, EventArgs.Empty);
+        }
+
+        private decimal Clamp(decimal v)
+        {
+            if (v < minimum) v = minimum;
+            if (v > maximum) v = maximum;
+            return v;
+        }
+
+        private string FormatValue(decimal v)
+        {
+            decimal rounded = Math.Round(v, decimalPlaces);
+            return rounded.ToString("F" + decimalPlaces.ToString(CultureInfo.InvariantCulture), CultureInfo.CurrentCulture);
+        }
+
+        private void UpdateText()
+        {
+            string formatted = FormatValue(value);
+            if (string.Equals(Text, formatted, StringComparison.Ordinal)) return;
+            syncing = true;
+            Text = formatted;
+            syncing = false;
+        }
+
+        private static bool TryParseValue(string text, out decimal result)
+        {
+            if (decimal.TryParse(text, NumberStyles.Number, CultureInfo.CurrentCulture, out result)) return true;
+            return decimal.TryParse(text, NumberStyles.Number, CultureInfo.InvariantCulture, out result);
+        }
+
+        private void CommitAndFormat()
+        {
+            decimal parsed;
+            decimal next = TryParseValue(Text.Trim(), out parsed)
+                ? Clamp(Math.Round(parsed, decimalPlaces))
+                : value;
+            bool changed = next != value;
+            value = next;
+            UpdateText();
+            if (changed) OnValueChanged();
+        }
+
+        private void Step(int direction)
+        {
+            decimal next = Clamp(Math.Round(value + increment * direction, decimalPlaces));
+            bool changed = next != value;
+            value = next;
+            UpdateText();
+            if (changed) OnValueChanged();
+        }
+
+        protected override void OnTextChanged(EventArgs e)
+        {
+            base.OnTextChanged(e);
+            if (syncing) return;
+            decimal parsed;
+            if (!TryParseValue(Text.Trim(), out parsed)) return;
+            if (parsed < minimum || parsed > maximum) return;
+            decimal next = Clamp(Math.Round(parsed, decimalPlaces));
+            if (next == value) return;
+            value = next;
+            OnValueChanged();
+        }
+
+        protected override void OnLeave(EventArgs e)
+        {
+            CommitAndFormat();
+            base.OnLeave(e);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.Handled) return;
+            if (e.KeyCode == Keys.Up) { Step(1); e.Handled = true; }
+            else if (e.KeyCode == Keys.Down) { Step(-1); e.Handled = true; }
+            else if (e.KeyCode == Keys.Enter)
+            {
+                CommitAndFormat();
+                SelectAll();
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (!Enabled || !Focused) return;
+            Step(e.Delta > 0 ? 1 : -1);
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
+            SelectAll();
         }
 
         protected override void OnEnabledChanged(EventArgs e)
         {
             base.OnEnabledChanged(e);
-            UpdateTextColor();
-            Invalidate();
+            ForeColor = Enabled ? UiTheme.Text : UiTheme.Dim;
+            BackColor = UiTheme.Field;
         }
     }
 
     /// <summary>
-    /// Keyboard-accessible slider with an editable numeric field. The NumericUpDown carries
+    /// Keyboard-accessible slider with an editable numeric field. The numeric editor carries
     /// the original settings Tag, so the existing validation and persistence remain intact.
     /// </summary>
     public sealed class SliderValuePair : TableLayoutPanel
